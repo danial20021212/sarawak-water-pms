@@ -4,8 +4,9 @@ The one door every AI request will pass through. It holds users, project access,
 AI runs, drafts, reviews and an append-only audit log in PostgreSQL. It reads schedule data only
 through the p6-extract HTTP API (never from its storage folder).
 
-**Step 1 (this version):** database, users, access checks and the audit log. **No Claude API calls
-yet**; `ANTHROPIC_API_KEY` is not used.
+**Step 1:** database, users, access checks and the audit log.
+**Step 2 (this version):** schedule review: plain-code checks, a Claude draft comment letter, and a
+number guardrail. No edit or approve endpoints yet.
 
 > **Demo only: there is no login.** The user is whoever the `X-User-Id` header names, and nothing
 > checks that the header is true. Anyone who can reach the gateway can act as any user, admin
@@ -35,7 +36,8 @@ variable wins over `.env`):
 | `GATEWAY_DATABASE_URL` | (required) | how the gateway reaches the database |
 | `SCHEDULE_API_URL` | `http://localhost:8000` | p6-extract |
 | `GATEWAY_CORS_ORIGINS` | `http://localhost:5173` | comma-separated browser origins |
-| `ANTHROPIC_API_KEY` | | not used yet |
+| `ANTHROPIC_API_KEY` | (required for reviews) | Claude API key; never logged |
+| `GATEWAY_MODEL` | `claude-opus-5-5` | model for schedule reviews |
 
 The database port is 5434 because 5433 was already taken on the development machine.
 
@@ -91,6 +93,11 @@ Swagger UI: http://localhost:8100/docs
 | PUT | `/api/features/{key}` | admin | body `{"enabled": true\|false}` → `{key, enabled}`; audit `feature_set` with `from`, `to` |
 | GET | `/api/audit?limit=&action=&user_id=` | admin | newest first: `[{id, at, user_id, action, run_id, draft_id, details}]`; limit 1–1000, default 100 |
 
+| POST | `/api/reviews/schedule` | user with project access, switch `schedule_review` on | body `{project_id, version}` → **202** `{run_id, status: "running"}`; version 1 → 400 (nothing to compare); unknown project/version → 404 |
+| GET | `/api/runs/{id}` | user with access to the run's project | run with status, model, prompt_version, tokens, error, `checks`, `guardrail_result`, `tool_calls`, draft id/status |
+| GET | `/api/drafts?status=&project_id=&limit=` | any user | drafts of projects the user may see |
+| GET | `/api/drafts/{id}` | user with access | draft with `content` (statements, sources, per-statement guardrail) |
+
 Errors are `{"detail": "..."}`: 401, 403, 404 (unknown feature), 422 (bad body or query),
 502 (p6-extract unreachable or an error from it), 503 (database unreachable).
 
@@ -109,6 +116,37 @@ Tables: `users`, `project_access`, `features`, `ai_runs`, `tool_calls`, `drafts`
 - `drafts.updated_at` is set by a trigger on update.
 - Seed: the three demo users; switches `schedule_review` on, `assistant`, `report_draft`,
   `claim_check`, `digest` off.
+
+Drafts (triggers): `run_id` never changes; a `blocked` draft never changes status; an `approved` or
+`rejected` draft never changes status or content; drafts cannot be deleted or truncated.
+
+## Schedule review (step 2)
+
+A run (background task) does this:
+
+1. Fetches from p6-extract, recording each call in `tool_calls`: the project, the compare of version
+   N against N-1, and the activities of both versions.
+2. Runs the checks in `app/checks.py` (plain code, no AI): project finish, critical duration cuts,
+   remaining cuts on not-started critical activities, activities added/removed, changed actual
+   dates, negative float, logic links, became critical, no longer critical. Each check has
+   `status` (`done` / `insufficient_data`), `count` (null when insufficient), `counts`, `items`.
+   Stored in `ai_runs.checks`.
+3. Sends Claude only the project summary and the check output (at most 10 items per check, with
+   `items_total`). Structured JSON output, validated with pydantic. Prompt version in
+   `review.PROMPT_VERSION`. One retry; refusal fallback (`fallbacks: "default"`) is enabled.
+4. Runs the guardrail (`app/guardrail.py`) and stores the draft as `draft` or `blocked`.
+   A failed call or invalid output fails the run, with the error, and makes no draft.
+
+The guardrail checks every number, date, time and activity ID in a statement against the project
+summary plus the data of the activities the statement cites (not the whole dataset). It reads ISO
+dates, "5 April 2011", "April 5, 2011", number words two to twenty, signed values, and direction
+phrases such as "2 days earlier" or "reduced by 16 hours" (these must match a signed difference).
+A statement with no sources is marked `unverified` and does not block.
+**Limit:** it checks values, not meaning: a true value from a cited activity used in a wrong
+sentence still passes.
+
+`demo-files/` holds an invented v3 of the Cleopatra sample (see its README); `scripts/make_demo_v3.py`
+rebuilds it.
 
 ## Tests
 

@@ -47,6 +47,19 @@ class ScheduleApi:
             raise ScheduleApiError("p6-extract returned an unexpected shape for GET /api/projects.")
         return data
 
+    def compare_versions(self, project_id: str, number: int) -> dict:
+        """GET /api/projects/{id}/versions/{n}/compare: version n against the version before it."""
+        path = f"/api/projects/{project_id}/versions/{number}/compare"
+        return self._json(self._get(path), path)
+
+    def activities(self, import_id: str) -> list[dict]:
+        """GET /api/imports/{id}/activities."""
+        path = f"/api/imports/{import_id}/activities"
+        data = self._json(self._get(path), path)
+        if not isinstance(data, list):
+            raise ScheduleApiError(f"p6-extract returned an unexpected shape for GET {path}.")
+        return data
+
     def project(self, project_id: str) -> dict | None:
         """One project, or None if p6-extract doesn't know it (404)."""
         path = f"/api/projects/{project_id}"

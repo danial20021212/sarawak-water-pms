@@ -11,6 +11,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 ENV_FILE = BASE_DIR / ".env"
 DEFAULT_SCHEDULE_API_URL = "http://localhost:8000"
 DEFAULT_CORS_ORIGINS = "http://localhost:5173"
+DEFAULT_MODEL = "claude-opus-5-5"
 
 
 class ConfigError(ValueError):
@@ -47,6 +48,10 @@ def database_url() -> str:
 
 def schedule_api_url() -> str:
     return (os.environ.get("SCHEDULE_API_URL", "").strip() or DEFAULT_SCHEDULE_API_URL).rstrip("/")
+
+
+def gateway_model() -> str:
+    return os.environ.get("GATEWAY_MODEL", "").strip() or DEFAULT_MODEL
 
 
 def cors_origins() -> list[str]:

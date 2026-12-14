@@ -135,3 +135,41 @@ def test_caller_cannot_set_self_approved(conn):
     draft = _draft(conn, _run(conn, requester="demo-officer"))
     assert _review(conn, draft, "demo-manager", "approve", self_approved=True)["self_approved"] is False
     assert _review(conn, draft, "demo-officer", "approve", self_approved=False)["self_approved"] is True
+
+
+# ---------------------------------------------------------------- draft rules (step 2)
+
+def test_drafts_cannot_be_deleted_or_truncated(conn):
+    draft = _draft(conn, _run(conn))
+    with pytest.raises(psycopg.errors.RaiseException, match="drafts can't be deleted"):
+        conn.execute("delete from drafts where id = %s", (draft,))
+    with pytest.raises(psycopg.errors.RaiseException, match="drafts can't be deleted"):
+        conn.execute("truncate drafts cascade")
+
+
+@pytest.mark.parametrize("to", ["draft", "approved", "rejected"])
+def test_blocked_draft_can_never_change_status(conn, to):
+    draft = _draft(conn, _run(conn), status="blocked")
+    with pytest.raises(psycopg.errors.RaiseException, match="a blocked draft can never change status"):
+        conn.execute("update drafts set status = %s where id = %s", (to, draft))
+
+
+@pytest.mark.parametrize("final", ["approved", "rejected"])
+@pytest.mark.parametrize("change", ["status = 'draft'", "status = 'blocked'", """content = '{"text": "y"}'"""])
+def test_final_draft_can_never_change_status_or_content(conn, final, change):
+    draft = _draft(conn, _run(conn), status=final)
+    with pytest.raises(psycopg.errors.RaiseException, match=f"an {final} draft can never change"):
+        conn.execute(f"update drafts set {change} where id = %s", (draft,))
+
+
+def test_open_draft_content_can_be_edited_and_then_rejected(conn):
+    draft = _draft(conn, _run(conn))
+    conn.execute("""update drafts set content = '{"text": "edited"}' where id = %s""", (draft,))
+    conn.execute("update drafts set status = 'rejected' where id = %s", (draft,))
+    assert conn.execute("select status from drafts where id = %s", (draft,)).fetchone()["status"] == "rejected"
+
+
+def test_draft_cannot_move_to_another_run(conn):
+    draft, other = _draft(conn, _run(conn)), _run(conn)
+    with pytest.raises(psycopg.errors.RaiseException, match="run_id can't change"):
+        conn.execute("update drafts set run_id = %s where id = %s", (other, draft))

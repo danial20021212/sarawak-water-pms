@@ -144,3 +144,41 @@ $$;
 
 create or replace trigger drafts_touch_updated_at before update on drafts
     for each row execute function touch_updated_at();
+
+-- ---------------------------------------------------------------- step 2: review runs and draft rules
+
+-- What the code-only checks found (project summary + check output), stored with the run.
+alter table ai_runs add column if not exists checks jsonb;
+
+-- Drafts are never deleted. A blocked draft can never change status. An approved or rejected draft
+-- can never change status or content. A draft never moves to another run.
+create or replace function guard_draft_update() returns trigger
+language plpgsql as $$
+begin
+    if new.run_id <> old.run_id then
+        raise exception 'drafts: run_id can''t change';
+    end if;
+    if old.status = 'blocked' and new.status <> old.status then
+        raise exception 'drafts: a blocked draft can never change status';
+    end if;
+    if old.status in ('approved', 'rejected')
+       and (new.status <> old.status or new.content is distinct from old.content) then
+        raise exception 'drafts: an % draft can never change status or content', old.status;
+    end if;
+    return new;
+end;
+$$;
+
+create or replace function forbid_draft_delete() returns trigger
+language plpgsql as $$
+begin
+    raise exception 'drafts can''t be deleted (%)', tg_op;
+end;
+$$;
+
+create or replace trigger drafts_guard_update before update on drafts
+    for each row execute function guard_draft_update();
+create or replace trigger drafts_no_delete before delete on drafts
+    for each row execute function forbid_draft_delete();
+create or replace trigger drafts_no_truncate before truncate on drafts
+    for each statement execute function forbid_draft_delete();

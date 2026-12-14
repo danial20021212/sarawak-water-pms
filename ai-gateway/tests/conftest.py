@@ -37,6 +37,9 @@ class FakeScheduleApi:
     def __init__(self):
         self.down = False
         self.projects = list(FAKE_PROJECTS)
+        self.compares: dict[tuple[str, int], dict] = {}   # (project_id, version) -> compare result
+        self.activities: dict[str, list[dict]] = {}       # import_id -> activities
+        self.fail_paths: set[str] = set()                 # paths that answer 500
         self.calls: list[str] = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
@@ -44,10 +47,19 @@ class FakeScheduleApi:
         if self.down:
             raise httpx.ConnectError("connection refused", request=request)
         path = request.url.path
+        if path in self.fail_paths:
+            return httpx.Response(500, json={"detail": "Internal Server Error"})
         if path == "/api/health":
             return httpx.Response(200, json={"status": "ok", "java_version": "21.0.8", "mpxj_version": "16.12.0"})
         if path == "/api/projects":
             return httpx.Response(200, json=self.projects)
+        parts = path.strip("/").split("/")
+        if len(parts) == 6 and parts[:2] == ["api", "projects"] and parts[3] == "versions" and parts[5] == "compare":
+            found = self.compares.get((parts[2], int(parts[4])))
+            return httpx.Response(200, json=found) if found else httpx.Response(404, json={"detail": "no"})
+        if len(parts) == 4 and parts[:2] == ["api", "imports"] and parts[3] == "activities":
+            found = self.activities.get(parts[2])
+            return httpx.Response(200, json=found) if found is not None else httpx.Response(404, json={"detail": "no"})
         if path.startswith("/api/projects/"):
             pid = path.rsplit("/", 1)[1]
             found = next((p for p in self.projects if p["id"] == pid), None)
@@ -107,11 +119,36 @@ def fake_api():
     return FakeScheduleApi()
 
 
+class FakeClaude:
+    """Stands in for app.claude.ClaudeClient. Set `text` (the answer), or `error` (raised)."""
+
+    def __init__(self):
+        self.text: str | None = None
+        self.error: Exception | None = None
+        self.stop_reason = "end_turn"
+        self.calls: list[dict] = []
+
+    def complete(self, *, model, system, user, schema, effort="medium"):
+        from app.claude import ClaudeReply
+        self.calls.append({"model": model, "system": system, "user": user, "schema": schema})
+        if self.error is not None:
+            raise self.error
+        assert self.text is not None, "FakeClaude.text not set"
+        return ClaudeReply(text=self.text, model=model, stop_reason=self.stop_reason,
+                           input_tokens=1234, output_tokens=321)
+
+
 @pytest.fixture
-def client(test_database, fake_api):
+def fake_claude():
+    return FakeClaude()
+
+
+@pytest.fixture
+def client(test_database, fake_api, fake_claude):
     from fastapi.testclient import TestClient
 
-    from app.main import app
+    from app import review
+    from app.main import app, get_review_deps
     from app.schedule_api import get_schedule_api
 
     def override():
@@ -122,11 +159,14 @@ def client(test_database, fake_api):
             api.close()
 
     app.dependency_overrides[get_schedule_api] = override
+    app.dependency_overrides[get_review_deps] = lambda: review.ReviewDeps(
+        schedule_api=fake_api.client, claude=lambda: fake_claude, model="claude-opus-5-5")
     try:
         with TestClient(app) as c:
             yield c
     finally:
         app.dependency_overrides.pop(get_schedule_api, None)
+        app.dependency_overrides.pop(get_review_deps, None)
 
 
 @pytest.fixture(autouse=True)
