@@ -1,0 +1,62 @@
+/* Overrides for SVAR Gantt (free edition). Bars are coloured from our own data:
+   the bar template adds .is-critical / .is-empty and the rules below use :has(). */
+
+.schedule-gantt {
+  --wx-gantt-task-color: #3b82f6;
+  --wx-gantt-task-fill-color: #1d4ed8;
+  --wx-gantt-task-border-color: #1d4ed8;
+  --wx-gantt-summary-color: #475569;
+  --wx-gantt-summary-fill-color: #334155;
+  --wx-gantt-summary-border-color: #334155;
+  --wx-gantt-milestone-color: #1f2937;
+  /* Willow capitalizes header text, which would turn "(d)" into "(D)". */
+  --wx-grid-header-text-transform: none;
+  height: 100%;
+}
+
+.schedule-gantt .bar-tpl {
+  position: relative;
+  z-index: 2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 4px;
+}
+
+/* Critical activities: red bar, darker red progress, red milestone diamond. */
+.schedule-gantt .wx-bar.wx-task:has(> .bar-tpl.is-critical) {
+  background-color: #dc2626;
+  border-color: #b91c1c;
+}
+.schedule-gantt .wx-bar.wx-task:has(> .bar-tpl.is-critical) .wx-progress-percent {
+  background-color: #991b1b;
+}
+.schedule-gantt .wx-bar.wx-milestone:has(> .bar-tpl.is-critical) .wx-content {
+  background-color: #dc2626;
+}
+
+/* WBS nodes with nothing dated under them: keep the row, hide the placeholder bar. */
+.schedule-gantt .wx-bar:has(> .bar-tpl.is-empty) {
+  visibility: hidden;
+}
+
+/* Compare mode: activities the planner edited get a dashed amber outline. */
+.schedule-gantt .wx-bar:has(> .bar-tpl.is-edited) {
+  outline: 2px dashed #f59e0b;
+  outline-offset: 2px;
+}
+
+/* Compare mode: previous start/finish as a thin grey bar just under the current bar. */
+.schedule-gantt .ghost-bar {
+  position: absolute;
+  top: calc(100% + 1px);
+  height: 3px;
+  background-color: #64748b;
+  border-radius: 1px;
+  opacity: 0.8;
+  pointer-events: none;
+}
+.schedule-gantt .ghost-bar.ghost-milestone {
+  width: 8px;
+  height: 3px;
+}
