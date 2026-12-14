@@ -1,4 +1,5 @@
-"""AI gateway, step 1: users, access checks, feature switches and the audit log. No Claude calls yet.
+"""AI gateway: users, access checks, feature switches, the audit log (step 1); schedule review runs and
+drafts (step 2); officer edits, approvals and rejections (step 3).
 
 Run from ai-gateway/:  ./.venv/Scripts/python.exe -m uvicorn app.main:app --port 8100
 """
@@ -9,7 +10,8 @@ import psycopg
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, StrictBool
+from psycopg.types.json import Jsonb
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
 
 from . import access, audit, config, db, review
 from .access import User
@@ -240,10 +242,43 @@ class DraftSummary(BaseModel):
     updated_at: datetime
 
 
+class ReviewOut(BaseModel):
+    user_id: str
+    user_name: str
+    role: str
+    action: str
+    comment: str | None
+    self_approved: bool
+    created_at: datetime
+
+
 class DraftOut(DraftSummary):
     model: str | None
     content: dict
-    guardrail_result: dict | None
+    guardrail_result: dict | None = Field(description="The guardrail result on Claude's draft (from the run). "
+                                          "An officer's edit is checked again: see content.officer_check and "
+                                          "each statement's officer_flags.")
+    reviews: list[ReviewOut] = Field(description="Edits, approvals and rejections, oldest first.")
+
+
+Comment = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]
+RequiredComment = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+
+
+class DraftEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    statements: list[review.Statement] = Field(min_length=1, max_length=100)
+    comment: Comment | None = None
+
+
+class ApproveBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    comment: Comment | None = None
+
+
+class RejectBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    comment: RequiredComment = Field(description="Required: why the draft is rejected.")
 
 
 def _refuse(conn, user: User, status: int, reason: str, details: dict) -> HTTPException:
@@ -316,12 +351,112 @@ def list_drafts(user: CurrentUser, conn: Conn,
          "limit": limit}).fetchall()
 
 
-@app.get("/api/drafts/{draft_id}", response_model=DraftOut, tags=["reviews"])
-def get_draft(draft_id: int, request: Request, user: CurrentUser, conn: Conn):
+def _draft_out(conn, draft_id: int) -> dict:
     draft = conn.execute(
         f"select {_DRAFT_COLUMNS}, d.content, r.model, r.guardrail_result from drafts d "
         "join ai_runs r on r.id = d.run_id where d.id = %s", (draft_id,)).fetchone()
-    if draft is None:
+    reviews = conn.execute(
+        "select v.user_id, u.name as user_name, coalesce(v.role, u.role) as role, v.action, v.comment, "
+        "v.self_approved, v.created_at from reviews v join users u on u.id = v.user_id "
+        "where v.draft_id = %s order by v.id", (draft_id,)).fetchall()
+    return {**draft, "reviews": reviews}
+
+
+def _draft_head(conn, draft_id: int, user: User, request: Request) -> dict:
+    """The draft's run and project, after the 404 and project-access (403) checks."""
+    head = conn.execute("select d.id, d.run_id, r.project_id from drafts d join ai_runs r on r.id = d.run_id "
+                        "where d.id = %s", (draft_id,)).fetchone()
+    if head is None:
         raise HTTPException(404, f"Draft {draft_id} not found.")
-    _visible_or_403(conn, user, request, draft["project_id"], "draft")
-    return draft
+    _visible_or_403(conn, user, request, head["project_id"], "draft")
+    return head
+
+
+@app.get("/api/drafts/{draft_id}", response_model=DraftOut, tags=["reviews"])
+def get_draft(draft_id: int, request: Request, user: CurrentUser, conn: Conn):
+    _draft_head(conn, draft_id, user, request)
+    return _draft_out(conn, draft_id)
+
+
+def _flag_count(content: dict) -> int:
+    return sum(len(st.get("officer_flags", [])) for st in content.get("statements", []))
+
+
+def _act_on_draft(conn, user: User, request: Request, draft_id: int, action: str, apply) -> dict:
+    """Lock the draft row, decide with access.approval_decision, and call apply(locked_row) in the same
+    transaction. A refusal for the user (role, access) is 403 and audited as access_denied; a refusal for the
+    draft's status is 409 and audited as draft_action_refused."""
+    head = _draft_head(conn, draft_id, user, request)
+    has_access = access.can_see_project(conn, user, head["project_id"])
+    with conn.transaction():
+        locked = conn.execute("select id, run_id, status, content from drafts where id = %s for update",
+                              (draft_id,)).fetchone()
+        decision = access.approval_decision(user.role, has_access, locked["status"], action)
+        if decision.allowed:
+            apply(locked)
+    if not decision.allowed:
+        if decision.conflict:
+            audit.record(conn, "draft_action_refused", user_id=user.id, run_id=head["run_id"], draft_id=draft_id,
+                         details={"action": action, "status": locked["status"], "reason": decision.reason})
+            raise HTTPException(409, decision.reason)
+        raise access.deny(conn, user, request, decision.reason)
+    return _draft_out(conn, draft_id)
+
+
+def _add_review(conn, draft: dict, user: User, action: str, content: dict, comment: str | None) -> bool:
+    """Insert the reviews row (with a snapshot of the content); returns self_approved (set by a trigger)."""
+    return conn.execute(
+        "insert into reviews (draft_id, user_id, role, action, content, comment) values (%s, %s, %s, %s, %s, %s) "
+        "returning self_approved",
+        (draft["id"], user.id, user.role, action, Jsonb(content), comment)).fetchone()["self_approved"]
+
+
+@app.put("/api/drafts/{draft_id}", response_model=DraftOut, tags=["reviews"])
+def edit_draft(draft_id: int, body: DraftEdit, request: Request, user: CurrentUser, conn: Conn):
+    """Replace the draft's statements. Only a draft in status 'draft'; officer or manager with project access.
+    The guardrail runs again on the new text, against the data the run used, but does not block: values the
+    cited data doesn't support are listed in each statement's officer_flags."""
+    head = _draft_head(conn, draft_id, user, request)
+    try:
+        summary, checks, activities = review.run_data(conn, head["run_id"])
+    except review.ReviewError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    statements, officer_check = review.officer_check([s.model_dump() for s in body.statements], summary, checks,
+                                                     activities)
+    comment = body.comment or None
+
+    def apply(draft):
+        content = {**draft["content"], "statements": statements, "edited": True, "officer_check": officer_check}
+        conn.execute("update drafts set content = %s where id = %s", (Jsonb(content), draft["id"]))
+        _add_review(conn, draft, user, "edit", content, comment)
+        audit.record(conn, "draft_edited", user_id=user.id, run_id=draft["run_id"], draft_id=draft["id"],
+                     details={**officer_check, "officer_flags": _flag_count(content), "comment": comment})
+
+    return _act_on_draft(conn, user, request, draft_id, "edit", apply)
+
+
+@app.post("/api/drafts/{draft_id}/approve", response_model=DraftOut, tags=["reviews"])
+def approve_draft(draft_id: int, request: Request, user: CurrentUser, conn: Conn, body: ApproveBody | None = None):
+    """Approve a draft waiting for review (access.approval_decision). Final: an approved draft never changes."""
+    comment = (body.comment if body else None) or None
+
+    def apply(draft):
+        conn.execute("update drafts set status = 'approved' where id = %s", (draft["id"],))
+        self_approved = _add_review(conn, draft, user, "approve", draft["content"], comment)
+        audit.record(conn, "draft_approved", user_id=user.id, run_id=draft["run_id"], draft_id=draft["id"],
+                     details={"self_approved": self_approved, "officer_flags": _flag_count(draft["content"]),
+                              "comment": comment})
+
+    return _act_on_draft(conn, user, request, draft_id, "approve", apply)
+
+
+@app.post("/api/drafts/{draft_id}/reject", response_model=DraftOut, tags=["reviews"])
+def reject_draft(draft_id: int, body: RejectBody, request: Request, user: CurrentUser, conn: Conn):
+    """Reject a draft waiting for review; a comment is required. Same role rules as approving. Final."""
+    def apply(draft):
+        conn.execute("update drafts set status = 'rejected' where id = %s", (draft["id"],))
+        _add_review(conn, draft, user, "reject", draft["content"], body.comment)
+        audit.record(conn, "draft_rejected", user_id=user.id, run_id=draft["run_id"], draft_id=draft["id"],
+                     details={"comment": body.comment})
+
+    return _act_on_draft(conn, user, request, draft_id, "reject", apply)

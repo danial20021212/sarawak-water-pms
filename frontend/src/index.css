@@ -1,1 +1,21 @@
 @import "tailwindcss";
+
+/* "Print / save as PDF" on an approved AI draft: print only the letter (components/PrintLetter.tsx). */
+.print-letter {
+  display: none;
+}
+
+@media print {
+  @page {
+    margin: 20mm;
+  }
+  #root {
+    display: none !important;
+  }
+  .print-letter {
+    display: block;
+    color: #000;
+    font-size: 11pt;
+    line-height: 1.5;
+  }
+}

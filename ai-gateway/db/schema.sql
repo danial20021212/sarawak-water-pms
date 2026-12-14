@@ -182,3 +182,8 @@ create or replace trigger drafts_no_delete before delete on drafts
     for each row execute function forbid_draft_delete();
 create or replace trigger drafts_no_truncate before truncate on drafts
     for each statement execute function forbid_draft_delete();
+
+-- ---------------------------------------------------------------- step 3: edits, approvals, rejections
+
+-- The reviewer's role when they acted (roles can change later).
+alter table reviews add column if not exists role text check (role in ('officer', 'manager', 'admin'));

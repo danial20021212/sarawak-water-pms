@@ -175,3 +175,66 @@ def test_project_summary():
     assert s["previous_version"] == 2 and s["current_version"] == 3
     assert (s["previous_activity_count"], s["current_activity_count"]) == (7, 7)
     assert s["project_finish_difference_calendar_days"] == 14
+
+
+# ---------------------------------------------------------------- planner_edits (step 3)
+
+def test_planner_edits_lists_every_input_change_with_from_to_difference():
+    c = _run()["planner_edits"]
+    assert c["status"] == "done" and c["count"] == 4
+    assert _ids(c) == ["A100", "A110", "A130", "A140"]   # A150 is recalculated only: not listed
+    assert c["counts"] == {"actual_start": 1, "original_duration": 1, "relationships": 2, "remaining_duration": 2}
+    a100, a110, a130, a140 = c["items"]
+    assert a100["name"] == "Form work for walls"
+    assert a100["input_fields_changed"] == ["original_duration", "remaining_duration"]
+    assert a100["changes"] == [
+        {"field": "original_duration", "unit": "hours", "from": 56.0, "to": 40.0, "difference": -16.0,
+         "difference_working_days": -2.0},
+        {"field": "remaining_duration", "unit": "hours", "from": 56.0, "to": 40.0, "difference": -16.0,
+         "difference_working_days": -2.0}]
+    # incoming logic: the link changes whose successor is this activity
+    assert a110["changes"] == [{"field": "relationships", "unit": None, "from": None, "to": None, "difference": None,
+                                "incoming_links": [{"change": "modified", "predecessor_activity_id": "A100",
+                                                    "from_type": "SS", "to_type": "FS", "from_lag_hours": 16.0,
+                                                    "to_lag_hours": 8.0, "lag_difference_hours": -8.0}]}]
+    assert [ch["field"] for ch in a130["changes"]] == ["remaining_duration", "relationships"]
+    assert a130["changes"][1]["incoming_links"] == [{"change": "removed", "predecessor_activity_id": "A120",
+                                                     "type": "FS", "lag_hours": 0.0}]
+    assert a140["changes"] == [{"field": "actual_start", "unit": "calendar_days", "from": "2010-06-21T08:00:00",
+                                "to": "2010-06-22T08:00:00", "difference": 1}]
+    assert any("incoming logic links" in n for n in c["notes"])
+
+
+def test_planner_edits_other_field_kinds():
+    _, compare, old, new = case()
+    compare["changed_activities"] = [
+        {"activity_id": "A140", "task_id": None, "name": "Excavation", "change_source": "input",
+         "input_fields_changed": ["percent_complete", "status", "calendar_content"], "upstream_input_changes": [],
+         "changes": {"percent_complete": {"kind": "percent", "from": 10.0, "to": 25.0, "difference_points": 15.0},
+                     "status": {"kind": "value", "from": "NOT_STARTED", "to": "IN_PROGRESS"}}}]
+    c = _run(compare)["planner_edits"]
+    assert c["items"][0]["changes"] == [
+        {"field": "percent_complete", "unit": "percentage_points", "from": 10.0, "to": 25.0, "difference": 15.0},
+        {"field": "status", "unit": None, "from": "NOT_STARTED", "to": "IN_PROGRESS", "difference": None},
+        {"field": "calendar_content", "unit": None, "from": None, "to": None, "difference": None}]
+    assert any("calendar_content" in n for n in c["notes"])
+
+
+def test_planner_edits_none():
+    _, compare, old, new = case()
+    for ch in compare["changed_activities"]:
+        ch["change_source"], ch["input_fields_changed"] = "recalculated", []
+    c = _run(compare)["planner_edits"]
+    assert (c["status"], c["count"], c["counts"], c["items"]) == ("done", 0, {}, [])
+
+
+def test_planner_edits_insufficient_without_changed_activities():
+    _, compare, old, new = case()
+    del compare["changed_activities"]
+    c = checks.planner_edits(compare, old, new, checks.by_id(old), checks.by_id(new))
+    assert c["status"] == "insufficient_data" and c["count"] is None and c["reason"]
+
+
+def test_planner_edits_needs_only_the_compare_result():
+    c = _run(old=None, new=None)["planner_edits"]
+    assert c["status"] == "done" and c["count"] == 4

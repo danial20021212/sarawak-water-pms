@@ -8,7 +8,7 @@ Rules:
 - Officers and managers see only the projects granted to them in project_access; admins see all.
 - Only admins change feature switches and read the audit log.
 - Every refusal (403) is written to the audit log.
-- Approving drafts: see approval_decision().
+- Approving, rejecting and editing drafts: see approval_decision().
 """
 from dataclasses import dataclass
 
@@ -83,32 +83,39 @@ def visible_projects(conn: psycopg.Connection, user: User, projects: list[dict])
     return [p for p in projects if granted is None or p.get("id") in granted]
 
 
-# ---------------------------------------------------------------- approvals (used by later steps)
+# ---------------------------------------------------------------- approvals, rejections and edits
+
+DRAFT_ACTIONS = ("approve", "reject", "edit")
+
 
 @dataclass(frozen=True)
 class Decision:
     allowed: bool
     reason: str
+    conflict: bool = False  # refused because of the draft's status (HTTP 409), not the user (HTTP 403)
 
 
-def approval_decision(role: str, has_project_access: bool, draft_status: str) -> Decision:
-    """May a user with this role approve a draft in this status?
+def approval_decision(role: str, has_project_access: bool, draft_status: str, action: str = "approve") -> Decision:
+    """May a user with this role approve (or reject, or edit) a draft in this status? Same rules for all three:
 
-    - A blocked draft (stopped by the guardrail) can never be approved, by anyone.
-    - Admins may not approve; only officers and managers may.
-    - The approver must have access to the draft's project.
-    - Only a draft waiting for review ('draft') can be approved; approved and rejected are final.
+    - A blocked draft (stopped by the guardrail) can never be approved, rejected or edited, by anyone.
+    - Admins may not; only officers and managers may.
+    - The user must have access to the draft's project.
+    - Only a draft waiting for review ('draft') qualifies; approved and rejected are final.
     Approving your own request is allowed; the database marks it in reviews.self_approved.
     """
+    if action not in DRAFT_ACTIONS:
+        raise ValueError(f"Unknown draft action '{action}'.")
+    verb = {"approve": "approved", "reject": "rejected", "edit": "edited"}[action]
     if draft_status == "blocked":
-        return Decision(False, "This draft was blocked by the guardrail and can never be approved.")
+        return Decision(False, f"This draft was blocked by the guardrail and can never be {verb}.", conflict=True)
     if role == "admin":
-        return Decision(False, "Admins may not approve drafts; an officer or manager must approve.")
+        return Decision(False, f"Admins may not {action} drafts; an officer or manager must {action}.")
     if role not in APPROVER_ROLES:
-        return Decision(False, f"Role '{role}' may not approve drafts.")
+        return Decision(False, f"Role '{role}' may not {action} drafts.")
     if not has_project_access:
         return Decision(False, "You don't have access to this draft's project.")
     if draft_status != "draft":
         return Decision(False, f"This draft is already {draft_status}; only a draft waiting for review "
-                               "can be approved.")
+                               f"can be {verb}.", conflict=True)
     return Decision(True, "Allowed.")

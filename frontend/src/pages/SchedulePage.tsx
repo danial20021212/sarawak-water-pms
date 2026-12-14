@@ -1,5 +1,6 @@
 // The Schedule section: sub-tabs (Gantt, Changes, Baseline variance), the schedule picker and
 // the project header, then the chosen page. Moved out of App unchanged; App keeps the state.
+import type { ReactNode } from 'react'
 import type { ImportDetail } from '../types/api'
 import type { Workspace } from '../lib/useWorkspace'
 import GanttPage from './GanttPage'
@@ -16,6 +17,8 @@ interface Props {
   onTab: (tab: ScheduleTab) => void
   /** Opens the "where does this import belong" dialog. */
   onPlace: (detail: ImportDetail) => void
+  /** Shown at the right of the tab row (the "Draft AI review" button). */
+  actions?: ReactNode
 }
 
 /** The warning shown when the file links to a baseline project it does not contain. */
@@ -27,7 +30,7 @@ function missingBaselineWarning(detail: ImportDetail | undefined): string | null
   )
 }
 
-export default function SchedulePage({ ws, tab, onTab, onPlace }: Props) {
+export default function SchedulePage({ ws, tab, onTab, onPlace, actions }: Props) {
   const { current, lookups } = ws
   const hasBaseline = current?.detail.summary.has_baseline ?? false
   const baselineWarning = missingBaselineWarning(current?.detail)
@@ -71,6 +74,7 @@ export default function SchedulePage({ ws, tab, onTab, onPlace }: Props) {
             No baseline variance: {baselineWarning}
           </span>
         )}
+        {actions}
       </div>
 
       <div className="shrink-0 space-y-3 border-b border-slate-200 bg-slate-50 px-4 py-3">

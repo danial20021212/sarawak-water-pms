@@ -232,6 +232,72 @@ def logic_links(compare, old, new, old_by, new_by) -> dict:
     return c
 
 
+def _field_change(field: str, d: dict) -> dict:
+    """One changed input field as {field, unit, from, to, difference, ...}, from p6-extract's FieldChange."""
+    kind = d.get("kind")
+    if kind == "hours":
+        return {"field": field, "unit": "hours", "from": d.get("from_hours"), "to": d.get("to_hours"),
+                "difference": d.get("difference_hours"),
+                "difference_working_days": d.get("difference_working_days")}
+    if kind == "date":
+        return {"field": field, "unit": "calendar_days", "from": d.get("from"), "to": d.get("to"),
+                "difference": d.get("difference_calendar_days")}
+    if kind == "percent":
+        return {"field": field, "unit": "percentage_points", "from": d.get("from"), "to": d.get("to"),
+                "difference": d.get("difference_points")}
+    return {"field": field, "unit": None, "from": d.get("from"), "to": d.get("to"), "difference": None}
+
+
+def planner_edits(compare, old, new, old_by, new_by) -> dict:
+    c = _check("planner_edits", "Activities the planner edited (change_source 'input'), with each changed "
+                                "input field")
+    if "changed_activities" not in compare:
+        return _insufficient(c, "The compare result has no changed activities list.")
+    rels = compare.get("relationships", {})
+    incoming: dict[str, list[dict]] = {}
+    for change, key in (("added", "added"), ("removed", "removed")):
+        for r in rels.get(key, []):
+            incoming.setdefault(r.get("successor_activity_id"), []).append(
+                {"change": change, "predecessor_activity_id": r.get("predecessor_activity_id"),
+                 "type": r.get("type"), "lag_hours": r.get("lag_hours")})
+    for m in rels.get("modified", []):
+        incoming.setdefault(m.get("successor_activity_id"), []).append(
+            {"change": "modified", "predecessor_activity_id": m.get("predecessor_activity_id"),
+             "from_type": m["from"].get("type"), "to_type": m["to"].get("type"),
+             "from_lag_hours": m["from"].get("lag_hours"), "to_lag_hours": m["to"].get("lag_hours"),
+             "lag_difference_hours": m.get("lag_difference_hours")})
+    for a in rels.get("ambiguous", []):
+        incoming.setdefault(a.get("successor_activity_id"), []).append(
+            {"change": "ambiguous", "predecessor_activity_id": a.get("predecessor_activity_id")})
+
+    fields_count: Counter = Counter()
+    for ch in compare["changed_activities"]:
+        if ch.get("change_source") != "input":
+            continue
+        changes = []
+        for field in ch.get("input_fields_changed", []):
+            fields_count[field] += 1
+            d = ch.get("changes", {}).get(field)
+            if d is not None:
+                changes.append(_field_change(field, d))
+            elif field == "relationships":
+                changes.append({"field": field, "unit": None, "from": None, "to": None, "difference": None,
+                                "incoming_links": incoming.get(ch["activity_id"], [])})
+            else:  # e.g. calendar_content: the activity's calendar changed; no from/to per activity
+                changes.append({"field": field, "unit": None, "from": None, "to": None, "difference": None})
+        c["items"].append({**_ref(ch), "input_fields_changed": ch.get("input_fields_changed", []),
+                           "changes": changes})
+    c["count"] = len(c["items"])
+    c["counts"] = dict(sorted(fields_count.items()))
+    if fields_count.get("relationships"):
+        c["notes"].append("Field 'relationships' means the activity's incoming logic links changed; the links "
+                          "are listed in incoming_links and in the logic_links check.")
+    if fields_count.get("calendar_content"):
+        c["notes"].append("Field 'calendar_content' means the content of the activity's calendar changed; the "
+                          "compare result gives no from/to value per activity.")
+    return c
+
+
 def project_finish(compare, old, new, old_by, new_by) -> dict:
     c = _check("project_finish", "Project finish date change (count is 1 if the finish moved, 0 if not)")
     pf = compare["summary"]["project_finish"]
@@ -262,6 +328,7 @@ def run_checks(compare: dict, old: list[dict] | None, new: list[dict] | None) ->
     s = compare["summary"]
     return [
         project_finish(*args),
+        planner_edits(*args),
         critical_duration_cuts(*args),
         not_started_remaining_cuts(*args),
         _added_removed(compare, "activities_added", "Activities added", "added_activities"),

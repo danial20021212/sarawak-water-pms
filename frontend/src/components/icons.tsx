@@ -26,6 +26,17 @@ export function DashboardIcon() {
   )
 }
 
+/** A clipboard with a tick: approvals. */
+export function ApprovalsIcon() {
+  return (
+    <svg {...svgProps}>
+      <rect x="5" y="4" width="14" height="17" rx="2" />
+      <path d="M9 4V3h6v1" />
+      <path d="M9 13l2 2 4-4" />
+    </svg>
+  )
+}
+
 /** Staggered bars: a Gantt schedule. */
 export function ScheduleIcon() {
   return (

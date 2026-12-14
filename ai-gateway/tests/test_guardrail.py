@@ -154,3 +154,30 @@ def test_fewer_decimals_match_when_rounded_half_up():
 def test_years_must_belong_to_an_allowed_date():
     assert check("The programme runs into 2011.", [PROJECT])["passed"]
     assert not check("The programme runs into 2013.", [PROJECT])["passed"]
+
+
+# ---------------------------------------------------------------- planner_edits values (step 3)
+
+A130 = {"version": 3, "activity_id": "A130"}
+A140 = {"version": 3, "activity_id": "A140"}
+
+
+@pytest.mark.parametrize("text,sources", [
+    ("The remaining duration of A130 was changed from 40 hours to 32 hours, reduced by 8 hours "
+     "(1 working day).", [A130]),
+    ("The actual start of A140 moved from 2010-06-21 to 2010-06-22, 1 day later.", [A140]),
+    ("4 activities were edited by the planner; 2 had their remaining duration changed.", [PROJECT]),
+])
+def test_planner_edit_values_pass_on_the_cited_activity(text, sources):
+    result = check(text, sources)
+    assert result["passed"], failures(result)
+
+
+def test_planner_edit_value_on_the_wrong_activity_fails():
+    result = check("The remaining duration of A140 was changed from 40 hours to 32 hours.", [A140])
+    assert ("32", "number not in the cited data") in failures(result)
+
+
+def test_planner_edit_wrong_direction_fails():
+    result = check("The actual start of A140 moved 1 day earlier.", [A140])
+    assert failures(result) == [("1 day earlier", "change not in the cited data")]

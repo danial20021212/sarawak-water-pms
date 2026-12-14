@@ -1,13 +1,18 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ImportDetail } from './types/api'
 import DashboardPage, { type DashboardSelection } from './pages/DashboardPage'
 import SchedulePage, { type ScheduleTab } from './pages/SchedulePage'
+import ApprovalsPage from './pages/ApprovalsPage'
 import PlaceImportDialog from './components/PlaceImportDialog'
 import Sidebar, { type SidebarItem } from './components/Sidebar'
-import { DashboardIcon, ScheduleIcon } from './components/icons'
+import UserPicker from './components/UserPicker'
+import AiReviewButton from './components/AiReviewButton'
+import { ApprovalsIcon, DashboardIcon, ScheduleIcon } from './components/icons'
 import { useWorkspace } from './lib/useWorkspace'
+import { useDemoUser } from './lib/demoUser'
+import { reviewKey, useReviewRuns } from './lib/useReviewRuns'
 
-type Section = 'dashboard' | 'schedule'
+type Section = 'dashboard' | 'schedule' | 'approvals'
 
 export default function App() {
   const [section, setSection] = useState<Section>('dashboard')
@@ -15,7 +20,28 @@ export default function App() {
   const [scheduleTab, setScheduleTab] = useState<ScheduleTab>('gantt')
   const [dashboard, setDashboard] = useState<DashboardSelection>({ projectId: null, version: null })
   const [placing, setPlacing] = useState<ImportDetail | null>(null)
+  const [draftId, setDraftId] = useState<number | null>(null)
+  const [user, setUser] = useDemoUser()
   const ws = useWorkspace()
+
+  const openDraft = useCallback((id: number) => {
+    setDraftId(id)
+    setSection('approvals')
+  }, [])
+
+  // A finished review opens its draft, unless the user has moved to another section meanwhile
+  // (the Schedule page then offers "Open draft").
+  const sectionRef = useRef(section)
+  useEffect(() => {
+    sectionRef.current = section
+  })
+  const reviews = useReviewRuns((id) => {
+    if (sectionRef.current === 'schedule') openDraft(id)
+  })
+
+  const placement = ws.placement
+  const runKey = placement ? reviewKey(placement.project.id, placement.version.number) : null
+  const runEntry = runKey ? reviews.runs[runKey] : undefined
 
   // The main navigation. A new section (e.g. progress, financial) is one more entry here.
   const sections: SidebarItem<Section>[] = [
@@ -40,14 +66,41 @@ export default function App() {
       id: 'schedule',
       label: 'Schedule',
       icon: ScheduleIcon,
-      render: () => <SchedulePage ws={ws} tab={scheduleTab} onTab={setScheduleTab} onPlace={setPlacing} />,
+      render: () => (
+        <SchedulePage
+          ws={ws}
+          tab={scheduleTab}
+          onTab={setScheduleTab}
+          onPlace={setPlacing}
+          actions={
+            <AiReviewButton
+              placement={placement}
+              entry={runEntry}
+              onStart={() => placement && void reviews.start(placement.project.id, placement.version.number, user)}
+              onOpenDraft={openDraft}
+              onCheckAgain={(runId) => runKey && runEntry && reviews.checkAgain(runKey, runEntry.userId, runId)}
+            />
+          }
+        />
+      ),
+    },
+    {
+      id: 'approvals',
+      label: 'Approvals',
+      icon: ApprovalsIcon,
+      render: () => <ApprovalsPage userId={user} projects={ws.projects} selectedId={draftId} onSelect={setDraftId} />,
     },
   ]
   const active = sections.find((s) => s.id === section) ?? sections[0]
 
   return (
     <div className="flex h-screen bg-white text-slate-900">
-      <Sidebar items={sections} active={active.id} onSelect={setSection} />
+      <Sidebar
+        items={sections}
+        active={active.id}
+        onSelect={setSection}
+        footer={<UserPicker user={user} onChange={setUser} />}
+      />
       <main className="flex min-h-0 min-w-0 flex-1 flex-col">
         <div className="min-h-0 flex-1">{active.render()}</div>
       </main>

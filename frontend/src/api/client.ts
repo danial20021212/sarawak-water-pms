@@ -37,7 +37,7 @@ function isValidationError(value: unknown): value is ValidationError {
  * FastAPI sends `detail` as a string for HTTPException (400, 404, 413, 415, 422 from the parser)
  * and as an array of ValidationError for request validation errors (422).
  */
-function errorMessage(status: number, statusText: string, body: string): string {
+export function errorMessage(status: number, statusText: string, body: string): string {
   try {
     const parsed: unknown = JSON.parse(body)
     if (typeof parsed === 'object' && parsed !== null && 'detail' in parsed) {

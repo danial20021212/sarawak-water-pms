@@ -18,10 +18,10 @@ from .claude import ClaudeError
 from .schedule_api import ScheduleApi, ScheduleApiError
 
 FEATURE = "schedule_review"
-PROMPT_VERSION = "schedule_review/2026-12-14.1"
+PROMPT_VERSION = "schedule_review/2026-12-14.2"
 MAX_ITEMS_TO_CLAUDE = 10
 
-CHECK_KEYS = ["project_finish", "critical_duration_cuts", "not_started_remaining_cuts", "activities_added",
+CHECK_KEYS = ["project_finish", "planner_edits", "critical_duration_cuts", "not_started_remaining_cuts", "activities_added",
               "activities_removed", "actual_dates_changed", "negative_float", "logic_links", "became_critical",
               "no_longer_critical"]
 SECTIONS = ["introduction", *CHECK_KEYS, "closing"]
@@ -88,6 +88,15 @@ if you cite it.
 8. Keep it short: one introduction statement; at most 2 statements per check with findings; one \
 statement for all checks whose count is 0, in the section of the first of them; one closing statement. \
 Plain, polite, professional English. No greeting line, signature, names of people or reference numbers.
+9. planner_edits lists the activities the planner edited, with each changed input field (from, to, \
+difference). Name each edited activity and state what changed, with its from and to values, except a \
+change that rule 11 places in another section. Several activities may share one statement.
+10. Never ask the contractor to identify or describe something the data already shows (which activity \
+was edited, what changed, by how much). State it, then ask for the reason or the justification.
+11. State each finding once. Do not repeat a finding already covered by another section: put it in its \
+most specific section (for example a duration cut on a critical activity goes in critical_duration_cuts, \
+not again in planner_edits; a removed link goes in logic_links). Another section may still mention the same \
+activity for a different finding (for example its float).
 """
 
 
@@ -226,3 +235,33 @@ def _run(conn, run_id: int, user_id: str, project_id: str, version: int, deps: R
         audit.record(conn, "review_finished", user_id=user_id, run_id=run_id, draft_id=draft_id, details={
             "draft_status": status, "statements": result["statements_checked"],
             "statements_failed": result["statements_failed"], "statements_unverified": result["statements_unverified"]})
+
+
+# ---------------------------------------------------------------- officer edits (step 3)
+
+def run_data(conn: psycopg.Connection, run_id: int) -> tuple[dict, list[dict], dict[int, dict[str, dict]]]:
+    """The project summary, check output and activities a finished run used: from ai_runs.checks and the
+    get_activities results recorded in tool_calls. Nothing is fetched again."""
+    run = conn.execute("select checks from ai_runs where id = %s", (run_id,)).fetchone()
+    if run is None or run["checks"] is None:
+        raise ReviewError(f"Run {run_id} has no stored check output.")
+    rows = conn.execute("select arguments, result from tool_calls where run_id = %s and tool = 'get_activities' "
+                        "order by seq", (run_id,)).fetchall()
+    activities = {r["arguments"]["version"]: checks_mod.by_id(r["result"]) for r in rows
+                  if isinstance(r["result"], list)}
+    return run["checks"]["summary"], run["checks"]["checks"], activities
+
+
+def officer_check(statements: list[dict], summary: dict, checks: list[dict],
+                  activities: dict[int, dict[str, dict]]) -> tuple[list[dict], dict]:
+    """The guardrail on an officer's edit. Nothing blocks: every value the cited data doesn't support
+    is listed in that statement's officer_flags for the officer to see."""
+    result = guardrail.check_letter(statements, summary, checks, activities)
+    out = []
+    for st, r in zip(statements, result["statements"]):
+        flags = [{"text": f["text"], "kind": f["kind"], "reason": f["reason"]} for f in r["failures"]]
+        out.append({**st, "guardrail": "flagged" if flags else "pass", "unverified": r["unverified"],
+                    "officer_flags": flags})
+    return out, {"statements_checked": result["statements_checked"],
+                 "statements_flagged": result["statements_failed"],
+                 "statements_unverified": result["statements_unverified"]}

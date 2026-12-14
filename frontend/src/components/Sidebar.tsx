@@ -14,13 +14,15 @@ interface Props<Id extends string> {
   items: SidebarItem<Id>[]
   active: Id
   onSelect: (id: Id) => void
+  /** Shown at the bottom (the demo "Sign in as" picker). */
+  footer?: ReactNode
 }
 
 /**
  * Full-height main navigation on the left. From the lg breakpoint it shows icon and label;
  * below it only the icon, with the label as tooltip and accessible name.
  */
-export default function Sidebar<Id extends string>({ items, active, onSelect }: Props<Id>) {
+export default function Sidebar<Id extends string>({ items, active, onSelect, footer }: Props<Id>) {
   return (
     <aside className="flex h-full w-14 shrink-0 flex-col bg-slate-900 lg:w-56" data-testid="sidebar">
       <div className="flex h-12 items-center px-4" title="Project Schedules">
@@ -54,6 +56,7 @@ export default function Sidebar<Id extends string>({ items, active, onSelect }: 
           )
         })}
       </nav>
+      {footer && <div className="mt-auto border-t border-slate-800 px-2 py-2">{footer}</div>}
     </aside>
   )
 }

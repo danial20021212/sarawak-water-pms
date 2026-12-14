@@ -5,8 +5,8 @@ AI runs, drafts, reviews and an append-only audit log in PostgreSQL. It reads sc
 through the p6-extract HTTP API (never from its storage folder).
 
 **Step 1:** database, users, access checks and the audit log.
-**Step 2 (this version):** schedule review: plain-code checks, a Claude draft comment letter, and a
-number guardrail. No edit or approve endpoints yet.
+**Step 2:** schedule review: plain-code checks, a Claude draft comment letter, and a number guardrail.
+**Step 3 (this version):** a `planner_edits` check; officer edits, approvals and rejections of drafts.
 
 > **Demo only: there is no login.** The user is whoever the `X-User-Id` header names, and nothing
 > checks that the header is true. Anyone who can reach the gateway can act as any user, admin
@@ -77,9 +77,10 @@ Swagger UI: http://localhost:8100/docs
 - Officers and managers see only projects granted in `project_access`; admins see all.
 - Only admins change feature switches and read the audit log.
 - Every **403** writes an `access_denied` audit event (method, path, role, reason).
-- `approval_decision(role, has_project_access, draft_status)` — not used by an endpoint yet:
-  a blocked draft can never be approved; admins may not approve; officers and managers may, for a
-  project they have access to, and only a draft in status `draft`. Approving your own request is
+- `approval_decision(role, has_project_access, draft_status, action)` decides edit, approve and reject
+  alike: a blocked draft never; admins never; officers and managers may, for a project they have
+  access to, and only a draft in status `draft`. A refusal for the user is **403** (`access_denied`);
+  a refusal for the draft's status is **409** (`draft_action_refused`). Approving your own request is
   allowed and is marked by the database (`reviews.self_approved`).
 
 ## API (port 8100)
@@ -96,7 +97,10 @@ Swagger UI: http://localhost:8100/docs
 | POST | `/api/reviews/schedule` | user with project access, switch `schedule_review` on | body `{project_id, version}` → **202** `{run_id, status: "running"}`; version 1 → 400 (nothing to compare); unknown project/version → 404 |
 | GET | `/api/runs/{id}` | user with access to the run's project | run with status, model, prompt_version, tokens, error, `checks`, `guardrail_result`, `tool_calls`, draft id/status |
 | GET | `/api/drafts?status=&project_id=&limit=` | any user | drafts of projects the user may see |
-| GET | `/api/drafts/{id}` | user with access | draft with `content` (statements, sources, per-statement guardrail) |
+| GET | `/api/drafts/{id}` | user with access | the draft: `content` (statements, sources, per-statement guardrail), `guardrail_result` (on Claude's text), and `reviews` `[{user_id, user_name, role, action, comment, self_approved, created_at}]` |
+| PUT | `/api/drafts/{id}` | officer/manager with access; status `draft` | body `{statements: [{section, text, sources}], comment?}` → the draft. Re-runs the guardrail against the run's recorded data; nothing blocks: unsupported values go in each statement's `officer_flags`, totals in `content.officer_check` |
+| POST | `/api/drafts/{id}/approve` | same | body `{comment?}` (or none) → the draft, status `approved` |
+| POST | `/api/drafts/{id}/reject` | same | body `{comment}` (required, not blank) → the draft, status `rejected` |
 
 Errors are `{"detail": "..."}`: 401, 403, 404 (unknown feature), 422 (bad body or query),
 502 (p6-extract unreachable or an error from it), 503 (database unreachable).
@@ -117,6 +121,10 @@ Tables: `users`, `project_access`, `features`, `ai_runs`, `tool_calls`, `drafts`
 - Seed: the three demo users; switches `schedule_review` on, `assistant`, `report_draft`,
   `claim_check`, `digest` off.
 
+Edit, approve and reject lock the draft row (`select ... for update`), write a `reviews` row with a
+snapshot of the content and the user's role at that moment, and an audit event (`draft_edited`,
+`draft_approved`, `draft_rejected`).
+
 Drafts (triggers): `run_id` never changes; a `blocked` draft never changes status; an `approved` or
 `rejected` draft never changes status or content; drafts cannot be deleted or truncated.
 
@@ -126,7 +134,8 @@ A run (background task) does this:
 
 1. Fetches from p6-extract, recording each call in `tool_calls`: the project, the compare of version
    N against N-1, and the activities of both versions.
-2. Runs the checks in `app/checks.py` (plain code, no AI): project finish, critical duration cuts,
+2. Runs the checks in `app/checks.py` (plain code, no AI): project finish, planner edits (every
+   activity with change_source `input`, each changed input field with from/to/difference), critical duration cuts,
    remaining cuts on not-started critical activities, activities added/removed, changed actual
    dates, negative float, logic links, became critical, no longer critical. Each check has
    `status` (`done` / `insufficient_data`), `count` (null when insufficient), `counts`, `items`.
