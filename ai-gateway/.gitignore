@@ -1,0 +1,7 @@
+# Secrets: never commit. .env.example is the commit-safe template.
+.env
+.env.*
+!.env.example
+.venv
+__pycache__/
+.pytest_cache/

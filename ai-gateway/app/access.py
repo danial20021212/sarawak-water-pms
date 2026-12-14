@@ -1,0 +1,114 @@
+"""Who is calling, and what they may do. All access rules live here.
+
+DEMO ONLY: the user is whoever the X-User-Id header names. There is no login and nothing proves the
+header is true. Real authentication must replace current_user() before this runs outside a demo.
+
+Rules:
+- Missing or unknown user: 401.
+- Officers and managers see only the projects granted to them in project_access; admins see all.
+- Only admins change feature switches and read the audit log.
+- Every refusal (403) is written to the audit log.
+- Approving drafts: see approval_decision().
+"""
+from dataclasses import dataclass
+
+import psycopg
+from fastapi import Depends, Header, HTTPException, Request
+
+from . import audit, db
+
+ROLES = ("officer", "manager", "admin")
+APPROVER_ROLES = ("officer", "manager")
+
+
+@dataclass(frozen=True)
+class User:
+    id: str
+    name: str
+    role: str
+
+    @property
+    def is_admin(self) -> bool:
+        return self.role == "admin"
+
+
+def load_user(conn: psycopg.Connection, user_id: str) -> User | None:
+    row = conn.execute("select id, name, role from users where id = %s", (user_id,)).fetchone()
+    return User(**row) if row else None
+
+
+def current_user(
+    x_user_id: str | None = Header(None, description="Demo only: the id of the user making the request."),
+    conn: psycopg.Connection = Depends(db.get_conn),
+) -> User:
+    if x_user_id is None or not x_user_id.strip():
+        raise HTTPException(401, "Missing X-User-Id header.")
+    user = load_user(conn, x_user_id.strip())
+    if user is None:
+        raise HTTPException(401, f"Unknown user '{x_user_id.strip()[:64]}'.")
+    return user
+
+
+def deny(conn: psycopg.Connection, user: User, request: Request, reason: str) -> HTTPException:
+    """Write the refusal to the audit log and return the 403 to raise."""
+    audit.record(conn, audit.ACCESS_DENIED, user_id=user.id, details={
+        "method": request.method, "path": request.url.path, "role": user.role, "reason": reason,
+    })
+    return HTTPException(403, reason)
+
+
+def require_admin(conn: psycopg.Connection, user: User, request: Request, what: str) -> None:
+    if not user.is_admin:
+        raise deny(conn, user, request, f"Only an admin may {what}.")
+
+
+# ---------------------------------------------------------------- projects
+
+def granted_project_ids(conn: psycopg.Connection, user: User) -> set[str] | None:
+    """Project ids the user may see; None means all projects (admin)."""
+    if user.is_admin:
+        return None
+    rows = conn.execute("select project_id from project_access where user_id = %s", (user.id,)).fetchall()
+    return {r["project_id"] for r in rows}
+
+
+def can_see_project(conn: psycopg.Connection, user: User, project_id: str) -> bool:
+    granted = granted_project_ids(conn, user)
+    return granted is None or project_id in granted
+
+
+def visible_projects(conn: psycopg.Connection, user: User, projects: list[dict]) -> list[dict]:
+    """The p6-extract projects the user may see, in p6-extract's order."""
+    granted = granted_project_ids(conn, user)
+    return [p for p in projects if granted is None or p.get("id") in granted]
+
+
+# ---------------------------------------------------------------- approvals (used by later steps)
+
+@dataclass(frozen=True)
+class Decision:
+    allowed: bool
+    reason: str
+
+
+def approval_decision(role: str, has_project_access: bool, draft_status: str) -> Decision:
+    """May a user with this role approve a draft in this status?
+
+    - A blocked draft (stopped by the guardrail) can never be approved, by anyone.
+    - Admins may not approve; only officers and managers may.
+    - The approver must have access to the draft's project.
+    - Only a draft waiting for review ('draft') can be approved; approved and rejected are final.
+    Approving your own request is allowed; the database marks it in reviews.self_approved.
+    """
+    if draft_status == "blocked":
+        return Decision(False, "This draft was blocked by the guardrail and can never be approved.")
+    if role == "admin":
+        return Decision(False, "Admins may not approve drafts; an officer or manager must approve.")
+    if role not in APPROVER_ROLES:
+        return Decision(False, f"Role '{role}' may not approve drafts.")
+    if not has_project_access:
+        return Decision(False, "You don't have access to this draft's project.")
+    if draft_status != "draft":
+        return Decision(False, f"This draft is already {draft_status}; only a draft waiting for review "
+                               "can be approved.")
+    return Decision(True, "Allowed.")

@@ -1,0 +1,25 @@
+# PostgreSQL for the AI gateway. Start from this folder:  docker compose up -d
+# The password comes from GATEWAY_DB_PASSWORD in ai-gateway/.env (git-ignored); compose reads that file itself.
+name: ai-gateway
+
+services:
+  db:
+    # Official image, major version pinned. 16-alpine because it was already on this machine
+    # (pulling postgres:17 failed through the configured registry mirrors). The schema needs 14+.
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: gateway
+      POSTGRES_DB: gateway
+      POSTGRES_PASSWORD: ${GATEWAY_DB_PASSWORD:?Set GATEWAY_DB_PASSWORD in ai-gateway/.env}
+    ports:
+      - "127.0.0.1:5434:5432"   # this computer only (5433 is taken by another container here)
+    volumes:
+      - gateway-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gateway -d gateway"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+volumes:
+  gateway-db:
