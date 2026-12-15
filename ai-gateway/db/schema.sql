@@ -5,7 +5,7 @@
 create table if not exists users (
     id   text primary key check (id ~ '^[a-z0-9][a-z0-9-]{0,63}$'),
     name text not null,
-    role text not null check (role in ('officer', 'manager', 'admin'))
+    role text not null check (role in ('officer', 'manager', 'admin', 'contractor'))
 );
 
 -- Which p6-extract projects an officer or manager may see. Admins see all projects without rows here.
@@ -187,3 +187,38 @@ create or replace trigger drafts_no_truncate before truncate on drafts
 
 -- The reviewer's role when they acted (roles can change later).
 alter table reviews add column if not exists role text check (role in ('officer', 'manager', 'admin'));
+
+-- ---------------------------------------------------------------- step 4: contractors, version approval, assistant
+
+-- Role 'contractor' (databases created before step 4 have the old three-role check).
+alter table users drop constraint if exists users_role_check;
+alter table users add constraint users_role_check check (role in ('officer', 'manager', 'admin', 'contractor'));
+
+-- One-time data changes (see seed.sql): each key runs once, so later edits by an admin are kept.
+create table if not exists applied_changes (
+    key        text primary key,
+    applied_at timestamptz not null default now()
+);
+
+-- The decision on a project version: approved or rejected. No row = submitted. Final: one decision per
+-- version (a rejected programme comes back as a new version). Append-only.
+create table if not exists version_decisions (
+    id         bigint generated always as identity primary key,
+    project_id text not null,                       -- the p6-extract project id
+    version_no integer not null check (version_no >= 1),
+    decision   text not null check (decision in ('approved', 'rejected')),
+    user_id    text not null references users (id),
+    role       text not null check (role in ('officer', 'manager')),
+    reason     text,                                -- required for a rejection; the optional comment on an approval
+    decided_at timestamptz not null default now(),
+    unique (project_id, version_no),
+    check (decision = 'approved' or (reason is not null and length(btrim(reason)) > 0))
+);
+
+create or replace trigger version_decisions_append_only before update or delete on version_decisions
+    for each row execute function forbid_change();
+create or replace trigger version_decisions_no_truncate before truncate on version_decisions
+    for each statement execute function forbid_change();
+
+-- What the user sent to the assistant (mode, message, history), kept with the run.
+alter table ai_runs add column if not exists request jsonb;

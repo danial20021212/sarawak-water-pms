@@ -1,5 +1,6 @@
 """AI gateway: users, access checks, feature switches, the audit log (step 1); schedule review runs and
-drafts (step 2); officer edits, approvals and rejections (step 3).
+drafts (step 2); officer edits, approvals and rejections (step 3); project version approval and the
+schedule assistant (step 4).
 
 Run from ai-gateway/:  ./.venv/Scripts/python.exe -m uvicorn app.main:app --port 8100
 """
@@ -7,15 +8,15 @@ from datetime import datetime
 from typing import Annotated
 
 import psycopg
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Path, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
 
-from . import access, audit, config, db, review
+from . import access, approvals, assistant, audit, config, db, review
 from .access import User
-from .claude import ClaudeClient
+from .claude import ClaudeClient, ClaudeError
 from .schedule_api import ScheduleApi, ScheduleApiError, get_schedule_api
 
 VERSION = "0.1.0"
@@ -460,3 +461,131 @@ def reject_draft(draft_id: int, body: RejectBody, request: Request, user: Curren
                      details={"comment": body.comment})
 
     return _act_on_draft(conn, user, request, draft_id, "reject", apply)
+
+
+# ---------------------------------------------------------------- project version approval (step 4)
+
+ProjectId = Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]{1,64}$", description="The p6-extract project id.")]
+
+
+class VersionApproval(BaseModel):
+    version: int
+    status: str = Field(description="submitted (no decision yet), approved or rejected.")
+    reason: str | None = Field(description="The rejection reason, or the comment given with an approval.")
+    decided_by_name: str | None
+    decided_role: str | None
+    decided_at: datetime | None
+    can_decide: bool = Field(description="Whether the current user may approve or reject this version now.")
+
+
+class VersionApproveBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    comment: Comment | None = None
+
+
+class VersionRejectBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: RequiredComment = Field(description="Required: why the version is rejected.")
+
+
+def _project_or_404(conn, user: User, api: ScheduleApi, project_id: str, details: dict) -> dict:
+    project = api.project(project_id)
+    if project is None:
+        audit.record(conn, "version_decision_refused", user_id=user.id, details={**details, "status": 404})
+        raise HTTPException(404, f"Project '{project_id}' not found in p6-extract.")
+    return project
+
+
+@app.get("/api/projects/{project_id}/approvals", response_model=list[VersionApproval], tags=["approvals"])
+def list_approvals(project_id: ProjectId, request: Request, user: CurrentUser, conn: Conn, api: Schedule):
+    """Each version's status (submitted, approved, rejected), who decided and when, and whether the current
+    user may decide now. Anyone with access to the project, contractors included."""
+    if not access.can_see_project(conn, user, project_id):
+        raise access.deny(conn, user, request, "You don't have access to this project.")
+    project = api.project(project_id)
+    if project is None:
+        raise HTTPException(404, f"Project '{project_id}' not found in p6-extract.")
+    return approvals.approvals(conn, user, project)
+
+
+def _decide_version(conn, user: User, request: Request, api: ScheduleApi, project_id: str, number: int,
+                    decision: str, reason: str | None) -> dict:
+    has_access = access.can_see_project(conn, user, project_id)
+    who = access.version_decision(user.role, has_access, approvals.SUBMITTED)
+    if not who.allowed:
+        raise access.deny(conn, user, request, who.reason)
+    details = {"project_id": project_id, "version": number, "decision": decision}
+    project = _project_or_404(conn, user, api, project_id, details)
+    if number not in {v.get("number") for v in project.get("versions", [])}:
+        audit.record(conn, "version_decision_refused", user_id=user.id, details={**details, "status": 404})
+        raise HTTPException(404, f"Project '{project_id}' has no version {number}.")
+    current = approvals.decisions(conn, project_id).get(number)
+    status = current["decision"] if current else approvals.SUBMITTED
+    if status == approvals.SUBMITTED and approvals.decide(conn, user, project_id, number, decision, reason):
+        return approvals.entry(number, approvals.decisions(conn, project_id)[number], user, has_access)
+    if status == approvals.SUBMITTED:  # another request decided first
+        status = approvals.decisions(conn, project_id)[number]["decision"]
+    refusal = access.version_decision(user.role, has_access, status)
+    audit.record(conn, "version_decision_refused", user_id=user.id,
+                 details={**details, "status": 409, "current": status, "reason": refusal.reason})
+    raise HTTPException(409, refusal.reason)
+
+
+@app.post("/api/projects/{project_id}/versions/{number}/approve", response_model=VersionApproval,
+          tags=["approvals"])
+def approve_version(project_id: ProjectId, number: Annotated[int, Path(ge=1)], request: Request,
+                    user: CurrentUser, conn: Conn, api: Schedule, body: VersionApproveBody | None = None):
+    """Approve a submitted version. Project Manager (officer) or Management (manager) with access. Final."""
+    comment = (body.comment if body else None) or None
+    return _decide_version(conn, user, request, api, project_id, number, "approved", comment)
+
+
+@app.post("/api/projects/{project_id}/versions/{number}/reject", response_model=VersionApproval,
+          tags=["approvals"])
+def reject_version(project_id: ProjectId, number: Annotated[int, Path(ge=1)], body: VersionRejectBody,
+                   request: Request, user: CurrentUser, conn: Conn, api: Schedule):
+    """Reject a submitted version; a reason is required. Same roles as approving. Final: the contractor
+    resubmits as a new version."""
+    return _decide_version(conn, user, request, api, project_id, number, "rejected", body.reason)
+
+
+# ---------------------------------------------------------------- schedule assistant (step 4)
+
+def get_assistant_deps() -> assistant.AssistantDeps:
+    """What the assistant uses. Tests replace this with fakes."""
+    return assistant.AssistantDeps(schedule_api=lambda: ScheduleApi(config.schedule_api_url()),
+                                   claude=ClaudeClient, model=config.gateway_model())
+
+
+AssistantDeps = Annotated[assistant.AssistantDeps, Depends(get_assistant_deps)]
+
+
+@app.post("/api/assistant/chat", response_model=assistant.ChatResponse, tags=["assistant"])
+def assistant_chat(body: assistant.ChatRequest, request: Request, user: CurrentUser, conn: Conn, api: Schedule,
+                   deps: AssistantDeps):
+    """Ask about one project (mode "ask"), or turn the officer's rough words into a rejection reason
+    (mode "write_reason"). Claude reads the project only through tools that check access on every call.
+    The answer passes the number guardrail, or is blocked with a notice. Contractors may not use it."""
+    enabled = conn.execute("select enabled from features where key = %s", (assistant.FEATURE,)).fetchone()
+    if not (enabled and enabled["enabled"]):
+        raise access.deny(conn, user, request, "The assistant feature is switched off.")
+    if user.role not in access.ASSISTANT_ROLES:
+        raise access.deny(conn, user, request, f"The {user.role} role may not use the assistant.")
+    if not access.can_see_project(conn, user, body.project_id):
+        raise access.deny(conn, user, request, "You don't have access to this project.")
+    project = api.project(body.project_id)  # validation only; the tools fetch (and record) their own data
+    details = {"project_id": body.project_id, "version": body.version, "mode": body.mode}
+    if project is None:
+        raise _refuse_assistant(conn, user, 404, f"Project '{body.project_id}' not found in p6-extract.", details)
+    if body.version not in {v.get("number") for v in project.get("versions", [])}:
+        raise _refuse_assistant(conn, user, 404, f"Project '{body.project_id}' has no version {body.version}.",
+                                details)
+    try:
+        return assistant.chat(conn, user, body, deps)
+    except (assistant.AssistantError, ClaudeError) as exc:
+        raise HTTPException(502, f"The assistant could not answer: {exc}") from exc
+
+
+def _refuse_assistant(conn, user: User, status: int, reason: str, details: dict) -> HTTPException:
+    audit.record(conn, "assistant_refused", user_id=user.id, details={**details, "status": status, "reason": reason})
+    return HTTPException(status, reason)

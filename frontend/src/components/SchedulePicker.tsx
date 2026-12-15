@@ -3,7 +3,7 @@ import type { ChangeEvent } from 'react'
 import type { ImportDetail, Project } from '../types/api'
 import { ApiError, uploadSchedule } from '../api/client'
 import type { Placement } from '../lib/useWorkspace'
-import { formatDate } from '../lib/format'
+import { formatDate, formatInstant } from '../lib/format'
 
 interface Props {
   imports: ImportDetail[]
@@ -19,11 +19,6 @@ interface Props {
 
 const ACCEPT = '.xer,.xml,.mpp'
 
-/** "2026-12-12T10:15:00.123456" (UTC) → "2026-12-12 10:15 UTC", without converting. */
-function uploadedLabel(value: string): string {
-  const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/.exec(value)
-  return m ? `${m[1]} ${m[2]} UTC` : value
-}
 
 export default function SchedulePicker({
   imports,
@@ -93,7 +88,7 @@ export default function SchedulePicker({
             <optgroup label="Standalone imports">
               {standalone.map((imp) => (
                 <option key={imp.id} value={imp.id}>
-                  {imp.project.name ?? imp.filename} · {imp.filename} · {uploadedLabel(imp.uploaded_at)}
+                  {imp.project.name ?? imp.filename} · {imp.filename} · {formatInstant(imp.uploaded_at)}
                 </option>
               ))}
             </optgroup>

@@ -8,7 +8,7 @@ interface Props {
 
 /**
  * "Sign in as" for the demo, at the bottom of the sidebar. DEMO ONLY: no login; the choice is sent to
- * the AI gateway as X-User-Id. Below the lg breakpoint only the role's initial shows.
+ * the AI gateway as X-User-Id. Below the lg breakpoint only the user's initial shows.
  */
 export default function UserPicker({ user, onChange }: Props) {
   const ref = useRef<HTMLDetailsElement>(null)
@@ -17,19 +17,19 @@ export default function UserPicker({ user, onChange }: Props) {
     <details ref={ref} className="relative" data-testid="user-picker">
       <summary
         className="flex cursor-pointer list-none items-center justify-center gap-2 rounded px-2.5 py-2 text-slate-300 hover:bg-slate-800 hover:text-white lg:justify-start [&::-webkit-details-marker]:hidden"
-        title={`Sign in as (demo only): ${user}`}
-        aria-label={`Sign in as (demo only). Current user: ${user}`}
+        title={`Sign in as (demo only): ${current.label} (${user})`}
+        aria-label={`Sign in as (demo only). Current user: ${current.label}`}
       >
         <span
           className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-slate-600 text-xs font-semibold text-white uppercase"
           aria-hidden="true"
         >
-          {current.role[0]}
+          {current.initial}
         </span>
         <span className="hidden min-w-0 lg:block" aria-hidden="true">
           <span className="block text-[11px] leading-tight text-slate-400">Sign in as (demo only)</span>
-          <span className="block truncate text-sm leading-tight text-white" data-testid="current-user">
-            {user}
+          <span className="block truncate text-sm leading-tight text-white" data-testid="current-user" data-user={user}>
+            {current.label}
           </span>
         </span>
       </summary>
@@ -57,8 +57,8 @@ export default function UserPicker({ user, onChange }: Props) {
                 }`}
                 data-testid={`user-option-${u.id}`}
               >
-                <span>{u.id}</span>
-                <span className="text-xs text-slate-500">{u.role}</span>
+                <span>{u.label}</span>
+                <span className="text-xs text-slate-500">{u.id}</span>
               </button>
             </li>
           ))}

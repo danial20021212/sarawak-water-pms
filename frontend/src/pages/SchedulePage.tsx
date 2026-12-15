@@ -17,8 +17,12 @@ interface Props {
   onTab: (tab: ScheduleTab) => void
   /** Opens the "where does this import belong" dialog. */
   onPlace: (detail: ImportDetail) => void
-  /** Shown at the right of the tab row (the "Draft AI review" button). */
+  /** Shown at the right of the tab row. */
   actions?: ReactNode
+  /** Shown under the project header: the version's approval status and actions. */
+  versionBar?: ReactNode
+  /** Shown at the right of the schedule views (the AI chat). */
+  sidePanel?: ReactNode
 }
 
 /** The warning shown when the file links to a baseline project it does not contain. */
@@ -30,7 +34,7 @@ function missingBaselineWarning(detail: ImportDetail | undefined): string | null
   )
 }
 
-export default function SchedulePage({ ws, tab, onTab, onPlace, actions }: Props) {
+export default function SchedulePage({ ws, tab, onTab, onPlace, actions, versionBar, sidePanel }: Props) {
   const { current, lookups } = ws
   const hasBaseline = current?.detail.summary.has_baseline ?? false
   const baselineWarning = missingBaselineWarning(current?.detail)
@@ -97,22 +101,26 @@ export default function SchedulePage({ ws, tab, onTab, onPlace, actions }: Props
           </p>
         )}
         {current && <ProjectHeader detail={current.detail} problems={ws.problems} placement={ws.placement} />}
+        {current && versionBar}
       </div>
 
-      <div className="min-h-0 flex-1">
-        {ws.loading && <div className="p-6 text-sm text-slate-500">Loading schedule…</div>}
-        {!ws.selectedId && !ws.listError && (
-          <div className="p-6 text-sm text-slate-500">Upload a schedule file to see its Gantt chart.</div>
-        )}
-        {current && lookups && activeTab === 'gantt' && (
-          <GanttPage key={current.id} data={current} lookups={lookups} compare={ws.compare} />
-        )}
-        {current && lookups && activeTab === 'changes' && (
-          <ChangesPage key={current.id} data={current} lookups={lookups} placement={ws.placement} compare={ws.compare} />
-        )}
-        {current && lookups && activeTab === 'variance' && (
-          <VariancePage key={current.id} data={current} lookups={lookups} />
-        )}
+      <div className="flex min-h-0 flex-1">
+        <div className="min-h-0 min-w-0 flex-1">
+          {ws.loading && <div className="p-6 text-sm text-slate-500">Loading schedule…</div>}
+          {!ws.selectedId && !ws.listError && (
+            <div className="p-6 text-sm text-slate-500">Upload a schedule file to see its Gantt chart.</div>
+          )}
+          {current && lookups && activeTab === 'gantt' && (
+            <GanttPage key={current.id} data={current} lookups={lookups} compare={ws.compare} />
+          )}
+          {current && lookups && activeTab === 'changes' && (
+            <ChangesPage key={current.id} data={current} lookups={lookups} placement={ws.placement} compare={ws.compare} />
+          )}
+          {current && lookups && activeTab === 'variance' && (
+            <VariancePage key={current.id} data={current} lookups={lookups} />
+          )}
+        </div>
+        {current && sidePanel}
       </div>
     </div>
   )

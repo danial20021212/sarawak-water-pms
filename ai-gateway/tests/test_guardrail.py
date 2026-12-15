@@ -181,3 +181,55 @@ def test_planner_edit_value_on_the_wrong_activity_fails():
 def test_planner_edit_wrong_direction_fails():
     result = check("The actual start of A140 moved 1 day earlier.", [A140])
     assert failures(result) == [("1 day earlier", "change not in the cited data")]
+
+
+# ---------------------------------------------------------------- the assistant's answers (step 4)
+
+DATA = [{"activities": [{"activity_id": "A1050", "original_duration_hours": 160.0, "finish": "2011-04-05T16:00:00"}],
+         "not_found_activity_ids": ["A1081"]},
+        {"summary": {"project_finish_difference_calendar_days": 14, "current_activity_count": 92}}]
+
+
+def test_answer_passes_on_values_from_any_tool_result():
+    r = guardrail.check_answer("A1050 lasts 160 hours and finishes 2011-04-05; the finish moved 14 days later. "
+                               "92 activities. A1081 is not in this version.", DATA)
+    assert r["passed"], r["failures"]
+
+
+def test_answer_fails_on_values_not_in_the_tool_results():
+    r = guardrail.check_answer("A1050 lasts 150 hours; A2000 and XY-0123 are late; finish 2011-04-06.", DATA)
+    assert [(f["text"], f["reason"]) for f in r["failures"]] == [
+        ("2011-04-06", "date not in the cited data"), ("A2000", "activity ID not in the tool results"),
+        ("XY-0123", "activity ID not in the tool results"), ("150", "number not in the cited data")]
+
+
+def test_answer_typed_values_are_allowed_only_when_given():
+    text = "Please resubmit by 2027-01-15, within 21 days."
+    assert guardrail.check_answer(text, DATA)["passed"] is False
+    assert guardrail.check_answer(text, DATA, typed="resubmit 15 January 2027, 21 days")["passed"] is True
+
+
+def test_answer_sources_must_be_in_the_data_and_the_project():
+    r = guardrail.check_answer("See below.", DATA, sources=[{"version": 2, "activity_id": "A1050"},
+                                                             {"version": 5, "activity_id": "A3000"}], versions={1, 2})
+    assert [(f["text"], f["reason"]) for f in r["failures"]] == [
+        ("5", "cited version is not a version of this project"),
+        ("A3000", "cited activity is not in the tool results")]
+
+
+def test_malay_month_names_are_dates():
+    assert guardrail.check_answer("Tarikh siap ialah 5 April 2011.", DATA)["passed"] is True
+    r = guardrail.check_answer("Tarikh siap ialah 5 Ogos 2011.", DATA)
+    assert [f["reason"] for f in r["failures"]] == ["date not in the cited data"]
+
+
+@pytest.mark.parametrize("key", ["finish_slip_days", "slip_days", "finish_change_days", "difference_hours"])
+def test_slip_and_change_day_fields_are_changes(key):
+    data = [{"needs_attention": [{"activity_id": "A3020", key: 21}]}]
+    assert guardrail.check_answer("A3020 finishes 21 days later.", data)["passed"] is True
+    assert guardrail.check_answer("A3020 finishes 21 days earlier.", data)["passed"] is False
+
+
+def test_a_plain_count_is_not_a_change():
+    data = [{"kpis": {"delayed_count": 21}}]
+    assert guardrail.check_answer("The finish moved 21 days later.", data)["passed"] is False

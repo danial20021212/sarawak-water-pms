@@ -1,18 +1,22 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import type { ImportDetail } from './types/api'
 import DashboardPage, { type DashboardSelection } from './pages/DashboardPage'
 import SchedulePage, { type ScheduleTab } from './pages/SchedulePage'
-import ApprovalsPage from './pages/ApprovalsPage'
 import PlaceImportDialog from './components/PlaceImportDialog'
 import Sidebar, { type SidebarItem } from './components/Sidebar'
 import UserPicker from './components/UserPicker'
-import AiReviewButton from './components/AiReviewButton'
-import { ApprovalsIcon, DashboardIcon, ScheduleIcon } from './components/icons'
+import ApprovalBar from './components/ApprovalBar'
+import DecisionDialog from './components/DecisionDialog'
+import ChatPanel from './components/ChatPanel'
+import { DashboardIcon, ScheduleIcon } from './components/icons'
 import { useWorkspace } from './lib/useWorkspace'
-import { useDemoUser } from './lib/demoUser'
-import { reviewKey, useReviewRuns } from './lib/useReviewRuns'
+import { DEMO_USERS, useDemoUser } from './lib/demoUser'
+import { useProjectApprovals } from './lib/approvals'
+import { chatKey, useChats } from './lib/useChats'
 
-type Section = 'dashboard' | 'schedule' | 'approvals'
+// The Approvals section (ApprovalsPage) and the "Draft AI review" button (AiReviewButton,
+// useReviewRuns) are switched off for now; their files are kept.
+type Section = 'dashboard' | 'schedule'
 
 export default function App() {
   const [section, setSection] = useState<Section>('dashboard')
@@ -20,28 +24,19 @@ export default function App() {
   const [scheduleTab, setScheduleTab] = useState<ScheduleTab>('gantt')
   const [dashboard, setDashboard] = useState<DashboardSelection>({ projectId: null, version: null })
   const [placing, setPlacing] = useState<ImportDetail | null>(null)
-  const [draftId, setDraftId] = useState<number | null>(null)
+  const [chatOpen, setChatOpen] = useState(false)
+  const [deciding, setDeciding] = useState<'approve' | 'reject' | null>(null)
   const [user, setUser] = useDemoUser()
   const ws = useWorkspace()
-
-  const openDraft = useCallback((id: number) => {
-    setDraftId(id)
-    setSection('approvals')
-  }, [])
-
-  // A finished review opens its draft, unless the user has moved to another section meanwhile
-  // (the Schedule page then offers "Open draft").
-  const sectionRef = useRef(section)
-  useEffect(() => {
-    sectionRef.current = section
-  })
-  const reviews = useReviewRuns((id) => {
-    if (sectionRef.current === 'schedule') openDraft(id)
-  })
+  const chats = useChats()
 
   const placement = ws.placement
-  const runKey = placement ? reviewKey(placement.project.id, placement.version.number) : null
-  const runEntry = runKey ? reviews.runs[runKey] : undefined
+  const projectId = placement?.project.id ?? null
+  const version = placement?.version.number ?? null
+  const approvals = useProjectApprovals(user, projectId)
+  // The AI chat is not offered to the contractor.
+  const canChat = user !== 'demo-contractor'
+  const userLabel = DEMO_USERS.find((u) => u.id === user)?.label ?? user
 
   // The main navigation. A new section (e.g. progress, financial) is one more entry here.
   const sections: SidebarItem<Section>[] = [
@@ -72,23 +67,30 @@ export default function App() {
           tab={scheduleTab}
           onTab={setScheduleTab}
           onPlace={setPlacing}
-          actions={
-            <AiReviewButton
+          versionBar={
+            <ApprovalBar
               placement={placement}
-              entry={runEntry}
-              onStart={() => placement && void reviews.start(placement.project.id, placement.version.number, user)}
-              onOpenDraft={openDraft}
-              onCheckAgain={(runId) => runKey && runEntry && reviews.checkAgain(runKey, runEntry.userId, runId)}
+              approval={approvals}
+              onDecide={setDeciding}
+              chat={canChat ? { open: chatOpen, onToggle: () => setChatOpen((o) => !o) } : null}
             />
+          }
+          sidePanel={
+            canChat && chatOpen && projectId && version != null ? (
+              <ChatPanel
+                key={chatKey(user, projectId, version)}
+                projectId={projectId}
+                projectName={placement?.project.name ?? null}
+                version={version}
+                turns={chats.chats[chatKey(user, projectId, version)] ?? []}
+                projects={ws.projects}
+                onAsk={(message) => void chats.ask(user, projectId, version, message)}
+                onClose={() => setChatOpen(false)}
+              />
+            ) : null
           }
         />
       ),
-    },
-    {
-      id: 'approvals',
-      label: 'Approvals',
-      icon: ApprovalsIcon,
-      render: () => <ApprovalsPage userId={user} projects={ws.projects} selectedId={draftId} onSelect={setDraftId} />,
     },
   ]
   const active = sections.find((s) => s.id === section) ?? sections[0]
@@ -113,6 +115,27 @@ export default function App() {
           placements={ws.placements}
           onChanged={ws.refreshProjects}
           onClose={() => setPlacing(null)}
+        />
+      )}
+
+      {deciding && projectId && version != null && (
+        <DecisionDialog
+          key={`${deciding}|${user}|${projectId}|${version}`}
+          mode={deciding}
+          userId={user}
+          userLabel={userLabel}
+          projectId={projectId}
+          projectName={placement?.project.name ?? null}
+          version={version}
+          onClose={() => {
+            // Also after a refusal (e.g. 409: someone else decided first), so the bar shows the real status.
+            setDeciding(null)
+            approvals.reload()
+          }}
+          onDone={() => {
+            setDeciding(null)
+            approvals.reload()
+          }}
         />
       )}
     </div>

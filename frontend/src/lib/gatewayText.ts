@@ -1,11 +1,11 @@
 // Wording and formatting for the AI screens. Formatting only: every status, statement, number and
 // message shown comes from the AI gateway (or the schedule backend for activity names and row numbers).
 import type { Activity } from '../types/api'
-import type { DraftReview, DraftStatus, OfficerFlag, StatementSource } from '../types/gateway'
+import type { AssistantSource, DraftReview, DraftStatus, OfficerFlag, StatementSource } from '../types/gateway'
 import { ApiError } from '../api/client'
 import { GATEWAY_URL } from '../api/gateway'
 import { errorText } from './useWorkspace'
-import { DASH, humanize } from './format'
+import { DASH, formatInstant, humanize } from './format'
 
 export const DRAFT_STATUS: Record<DraftStatus, { label: string; pill: string }> = {
   draft: { label: 'Waiting for approval', pill: 'bg-blue-100 text-blue-800 ring-blue-300' },
@@ -39,19 +39,8 @@ const SECTION_LABELS: Record<string, string> = {
 export const sectionLabel = (section: string | null | undefined) =>
   section ? (SECTION_LABELS[section] ?? humanize(section)) : DASH
 
-const TIMESTAMP_RE = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/
-
-/**
- * "2026-12-14T08:01:02.123Z" → "2026-12-14 08:01 UTC"; another offset is shown as written
- * ("… 16:01 +08:00"). Never converted to another timezone.
- */
-export function formatTimestamp(value: string | null | undefined): string {
-  if (value == null) return DASH
-  const m = TIMESTAMP_RE.exec(value)
-  if (!m) return value
-  const zone = m[3] == null ? '' : m[3] === 'Z' || /^[+-]00:?00$/.test(m[3]) ? ' UTC' : ` ${m[3]}`
-  return `${m[1]} ${m[2]}${zone}`
-}
+/** Gateway timestamps in Malaysia time, e.g. "2026-12-14 16:01 MYT". */
+export const formatTimestamp = (value: string | null | undefined) => formatInstant(value)
 
 /** A gateway error as plain text; an unreachable gateway gets its own sentence. */
 export function gatewayErrorText(err: unknown): string {
@@ -111,3 +100,26 @@ export function reviewerText(r: DraftReview): string {
   const who = r.user_name || r.user_id
   return r.role ? `${who} (${r.role})` : who
 }
+
+/**
+ * An assistant answer's source as text. A {version, activity_id} source is shown like a letter's
+ * ("v2 · A1050"); plain text as is; anything else by its JSON.
+ */
+export function assistantSourceLabel(
+  src: AssistantSource,
+  lookup: Map<number, VersionActivities> | null,
+): { text: string; title: string } {
+  if (typeof src === 'string') return { text: src, title: src }
+  const version = src.version
+  const activity = src.activity_id
+  if (typeof version === 'number' && (typeof activity === 'string' || activity == null)) {
+    return sourceLabel({ version, activity_id: activity ?? null }, lookup)
+  }
+  const json = JSON.stringify(src)
+  return { text: json, title: json }
+}
+
+/** Versions cited by {version, …} sources, for loading their activities. */
+export const sourceVersions = (sources: AssistantSource[]) => [
+  ...new Set(sources.flatMap((s) => (typeof s === 'object' && typeof s.version === 'number' ? [s.version] : []))),
+]

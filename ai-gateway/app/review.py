@@ -100,12 +100,17 @@ activity for a different finding (for example its float).
 """
 
 
-def user_message(summary: dict, checks: list[dict]) -> str:
+def trim_checks(checks: list[dict], limit: int = MAX_ITEMS_TO_CLAUDE) -> list[dict]:
+    """The checks with at most `limit` items each, plus items_total and items_sent (counts stay whole)."""
     sent = []
     for c in checks:
-        items = c["items"][:MAX_ITEMS_TO_CLAUDE]
+        items = c["items"][:limit]
         sent.append({**c, "items": items, "items_total": len(c["items"]), "items_sent": len(items)})
-    data = {"project": summary, "checks": sent}
+    return sent
+
+
+def user_message(summary: dict, checks: list[dict]) -> str:
+    data = {"project": summary, "checks": trim_checks(checks)}
     return (f"<review_data>\n{json.dumps(data, ensure_ascii=False, indent=1)}\n</review_data>\n\n"
             f"Write the comment letter on version {summary['current_version']} of this programme, compared "
             f"with version {summary['previous_version']}.")

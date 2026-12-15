@@ -2,11 +2,11 @@
 // gateway as X-User-Id and the gateway trusts it. It is kept in localStorage between visits.
 import { useCallback, useState } from 'react'
 
-/** The gateway's seeded demo users (ai-gateway/db/seed.sql). */
+/** The demo users offered in "Sign in as", with the names the client uses for them. */
 export const DEMO_USERS = [
-  { id: 'demo-officer', role: 'officer' },
-  { id: 'demo-manager', role: 'manager' },
-  { id: 'demo-admin', role: 'admin' },
+  { id: 'demo-officer', label: 'Project Manager', initial: 'P' },
+  { id: 'demo-manager', label: 'Management', initial: 'M' },
+  { id: 'demo-contractor', label: 'Contractor', initial: 'C' },
 ] as const
 
 export type DemoUserId = (typeof DEMO_USERS)[number]['id']

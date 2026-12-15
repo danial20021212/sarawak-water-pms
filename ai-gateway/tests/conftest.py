@@ -39,6 +39,7 @@ class FakeScheduleApi:
         self.projects = list(FAKE_PROJECTS)
         self.compares: dict[tuple[str, int], dict] = {}   # (project_id, version) -> compare result
         self.activities: dict[str, list[dict]] = {}       # import_id -> activities
+        self.dashboards: dict[tuple[str, int], dict] = {} # (project_id, version) -> dashboard
         self.fail_paths: set[str] = set()                 # paths that answer 500
         self.calls: list[str] = []
 
@@ -60,6 +61,9 @@ class FakeScheduleApi:
         if len(parts) == 4 and parts[:2] == ["api", "imports"] and parts[3] == "activities":
             found = self.activities.get(parts[2])
             return httpx.Response(200, json=found) if found is not None else httpx.Response(404, json={"detail": "no"})
+        if len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[3] == "dashboard":
+            found = self.dashboards.get((parts[2], int(request.url.params.get("version", 0))))
+            return httpx.Response(200, json=found) if found else httpx.Response(404, json={"detail": "no"})
         if path.startswith("/api/projects/"):
             pid = path.rsplit("/", 1)[1]
             found = next((p for p in self.projects if p["id"] == pid), None)
@@ -143,12 +147,45 @@ def fake_claude():
     return FakeClaude()
 
 
+class FakeAssistantClaude:
+    """Stands in for ClaudeClient.create() in a tool loop. `script` is a list of turns, each a list of
+    blocks ({"type": "tool_use", "name", "input"} or {"type": "text", "text"}); a turn with a tool_use
+    stops with 'tool_use', any other with `stop_reason` (default end_turn). Records every request."""
+
+    def __init__(self):
+        self.script: list[list[dict]] = []
+        self.error: Exception | None = None
+        self.stop_reason = "end_turn"
+        self.requests: list[dict] = []
+
+    def create(self, *, model, system, messages, tools, schema, effort="medium"):
+        from app.claude import ClaudeTurn
+        import copy
+        self.requests.append({"model": model, "system": system, "messages": copy.deepcopy(messages),
+                              "tools": tools, "schema": schema})
+        if self.error is not None:
+            raise self.error
+        assert self.script, "FakeAssistantClaude: no turn left in the script"
+        blocks = [dict(b) for b in self.script.pop(0)]
+        for i, b in enumerate(blocks):
+            if b["type"] == "tool_use":
+                b.setdefault("id", f"toolu_{len(self.requests)}_{i}")
+        stop = "tool_use" if any(b["type"] == "tool_use" for b in blocks) else self.stop_reason
+        return ClaudeTurn(content=blocks, blocks=blocks, model=model, stop_reason=stop,
+                          input_tokens=1000, output_tokens=100)
+
+
 @pytest.fixture
-def client(test_database, fake_api, fake_claude):
+def fake_assistant():
+    return FakeAssistantClaude()
+
+
+@pytest.fixture
+def client(test_database, fake_api, fake_claude, fake_assistant):
     from fastapi.testclient import TestClient
 
-    from app import review
-    from app.main import app, get_review_deps
+    from app import assistant, review
+    from app.main import app, get_assistant_deps, get_review_deps
     from app.schedule_api import get_schedule_api
 
     def override():
@@ -161,12 +198,15 @@ def client(test_database, fake_api, fake_claude):
     app.dependency_overrides[get_schedule_api] = override
     app.dependency_overrides[get_review_deps] = lambda: review.ReviewDeps(
         schedule_api=fake_api.client, claude=lambda: fake_claude, model="claude-opus-5-5")
+    app.dependency_overrides[get_assistant_deps] = lambda: assistant.AssistantDeps(
+        schedule_api=fake_api.client, claude=lambda: fake_assistant, model="claude-opus-5-5")
     try:
         with TestClient(app) as c:
             yield c
     finally:
         app.dependency_overrides.pop(get_schedule_api, None)
         app.dependency_overrides.pop(get_review_deps, None)
+        app.dependency_overrides.pop(get_assistant_deps, None)
 
 
 @pytest.fixture(autouse=True)
@@ -176,7 +216,7 @@ def clean_state(test_database):
     yield
     with db.connect() as c:
         c.execute("delete from project_access")
-        c.execute("update features set enabled = (key = 'schedule_review')")
+        c.execute("update features set enabled = (key in ('schedule_review', 'assistant'))")
 
 
 def last_audit_id(conn) -> int:

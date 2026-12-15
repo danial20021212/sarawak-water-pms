@@ -164,3 +164,54 @@ export interface DraftEdit {
   statements: { section: string; text: string; sources: StatementSource[] }[]
   comment?: string | null
 }
+
+// ---------------------------------------------------------------- version approvals and the assistant
+// Shapes from ai-gateway/app/approvals.py and app/assistant.py (step 4, in progress when this was
+// written; the routes in main.py were not there yet). The approvals response is read in one place,
+// lib/approvals.ts, which also accepts a list or an object around it.
+
+export type VersionApprovalStatus = 'submitted' | 'approved' | 'rejected'
+
+/** One version's approval state, as the frontend uses it (see lib/approvals.ts for the raw shape). */
+export interface VersionApproval {
+  version: number
+  status: VersionApprovalStatus | string
+  /** Who approved or rejected (or submitted) it. */
+  by_name: string | null
+  by_role: string | null
+  /** When, as an ISO timestamp with offset. */
+  at: string | null
+  /** The rejection reason, or the approval comment. */
+  reason: string | null
+  /** True when the signed-in user may approve or reject this version now. */
+  can_decide: boolean
+}
+
+export type AssistantMode = 'ask' | 'write_reason'
+
+/** assistant.HistoryEntry: at most 20 entries of at most 4000 characters; no other fields allowed. */
+export interface ChatHistoryItem {
+  role: 'user' | 'assistant'
+  text: string
+}
+
+/** POST /api/assistant/chat body. */
+export interface AssistantRequest {
+  project_id: string
+  version: number
+  message: string
+  history: ChatHistoryItem[]
+  mode: AssistantMode
+}
+
+/** A source of an answer: like a letter statement's source, or plain text. */
+export type AssistantSource = StatementSource | string | { [key: string]: unknown }
+
+/** POST /api/assistant/chat response. */
+export interface AssistantResponse {
+  answer: string | null
+  sources: AssistantSource[] | null
+  /** True when the guardrail stopped the answer; `notice` says why. */
+  blocked: boolean
+  notice: string | null
+}

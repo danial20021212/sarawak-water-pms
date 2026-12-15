@@ -46,7 +46,7 @@ def test_schema_and_seed_can_run_twice(conn):
     db.init_db(conn)
     db.init_db(conn)
     after = {t: conn.execute(f"select count(*) as n from {t}").fetchone()["n"] for t in ("users", "features")}
-    assert before == after == {"users": 3, "features": 5}
+    assert before == after == {"users": 4, "features": 5}
 
 
 def test_seed_does_not_reset_a_changed_switch(conn):
@@ -57,10 +57,10 @@ def test_seed_does_not_reset_a_changed_switch(conn):
 
 def test_seed_users_and_switches(conn):
     users = conn.execute("select id, role from users order by id").fetchall()
-    assert users == [{"id": "demo-admin", "role": "admin"}, {"id": "demo-manager", "role": "manager"},
-                     {"id": "demo-officer", "role": "officer"}]
+    assert users == [{"id": "demo-admin", "role": "admin"}, {"id": "demo-contractor", "role": "contractor"},
+                     {"id": "demo-manager", "role": "manager"}, {"id": "demo-officer", "role": "officer"}]
     features = dict((r["key"], r["enabled"]) for r in conn.execute("select key, enabled from features").fetchall())
-    assert features == {"schedule_review": True, "assistant": False, "report_draft": False,
+    assert features == {"schedule_review": True, "assistant": True, "report_draft": False,
                         "claim_check": False, "digest": False}
 
 

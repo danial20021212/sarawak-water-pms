@@ -49,8 +49,9 @@ def test_users(client):
     r = client.get("/api/users", headers=headers(OFFICER))
     assert r.status_code == 200
     assert r.json() == [{"id": "demo-admin", "name": "Demo Admin", "role": "admin"},
-                        {"id": "demo-manager", "name": "Demo Manager", "role": "manager"},
-                        {"id": "demo-officer", "name": "Demo Officer", "role": "officer"}]
+                        {"id": "demo-contractor", "name": "Contractor", "role": "contractor"},
+                        {"id": "demo-manager", "name": "Management", "role": "manager"},
+                        {"id": "demo-officer", "name": "Project Manager", "role": "officer"}]
 
 
 # ---------------------------------------------------------------- projects
@@ -96,7 +97,7 @@ def test_everyone_can_read_features(client, user):
     r = client.get("/api/features", headers=headers(user))
     assert r.status_code == 200
     assert {f["key"]: f["enabled"] for f in r.json()} == {
-        "assistant": False, "claim_check": False, "digest": False, "report_draft": False, "schedule_review": True}
+        "assistant": True, "claim_check": False, "digest": False, "report_draft": False, "schedule_review": True}
 
 
 @pytest.mark.parametrize("user", [OFFICER, MANAGER])
@@ -116,12 +117,12 @@ def test_non_admin_cannot_change_a_feature_and_it_is_audited(client, conn, user)
 
 def test_admin_changes_a_feature_and_it_is_audited(client, conn):
     start = last_audit_id(conn)
-    r = client.put("/api/features/assistant", json={"enabled": True}, headers=headers(ADMIN))
-    assert r.status_code == 200 and r.json() == {"key": "assistant", "enabled": True}
-    assert conn.execute("select enabled from features where key = 'assistant'").fetchone()["enabled"] is True
+    r = client.put("/api/features/report_draft", json={"enabled": True}, headers=headers(ADMIN))
+    assert r.status_code == 200 and r.json() == {"key": "report_draft", "enabled": True}
+    assert conn.execute("select enabled from features where key = 'report_draft'").fetchone()["enabled"] is True
     [e] = audit_since(conn, start)
     assert (e["user_id"], e["action"], e["details"]) == (ADMIN, "feature_set",
-                                                          {"key": "assistant", "from": False, "to": True})
+                                                          {"key": "report_draft", "from": False, "to": True})
 
 
 def test_unknown_feature_is_404_for_admin_and_403_for_others(client, conn):

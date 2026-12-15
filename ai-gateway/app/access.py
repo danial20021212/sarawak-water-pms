@@ -5,10 +5,13 @@ header is true. Real authentication must replace current_user() before this runs
 
 Rules:
 - Missing or unknown user: 401.
-- Officers and managers see only the projects granted to them in project_access; admins see all.
+- Officers, managers and contractors see only the projects granted to them in project_access; admins
+  see all.
+- Contractors may not approve or reject (drafts or project versions) and may not use the assistant.
 - Only admins change feature switches and read the audit log.
 - Every refusal (403) is written to the audit log.
 - Approving, rejecting and editing drafts: see approval_decision().
+- Approving and rejecting project versions: see version_decision().
 """
 from dataclasses import dataclass
 
@@ -17,8 +20,9 @@ from fastapi import Depends, Header, HTTPException, Request
 
 from . import audit, db
 
-ROLES = ("officer", "manager", "admin")
-APPROVER_ROLES = ("officer", "manager")
+ROLES = ("officer", "manager", "admin", "contractor")
+APPROVER_ROLES = ("officer", "manager")  # also the roles that decide on project versions
+ASSISTANT_ROLES = ("officer", "manager", "admin")
 
 
 @dataclass(frozen=True)
@@ -118,4 +122,21 @@ def approval_decision(role: str, has_project_access: bool, draft_status: str, ac
     if draft_status != "draft":
         return Decision(False, f"This draft is already {draft_status}; only a draft waiting for review "
                                f"can be {verb}.", conflict=True)
+    return Decision(True, "Allowed.")
+
+
+def version_decision(role: str, has_project_access: bool, status: str) -> Decision:
+    """May a user approve or reject a project version in this status ('submitted', 'approved', 'rejected')?
+
+    - Only the Project Manager (officer) and Management (manager) roles; not admins or contractors.
+    - The user must have access to the project.
+    - Only a submitted version: a decision is final (the contractor resubmits as a new version).
+    """
+    if role not in APPROVER_ROLES:
+        return Decision(False, "Only a Project Manager or Management may approve or reject a project version.")
+    if not has_project_access:
+        return Decision(False, "You don't have access to this project.")
+    if status != "submitted":
+        return Decision(False, f"Version already {status}; a decision is final. The contractor resubmits as a "
+                               "new version.", conflict=True)
     return Decision(True, "Allowed.")

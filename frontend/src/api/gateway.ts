@@ -1,7 +1,16 @@
 // Every call to the AI gateway (a second API, separate from the schedule backend).
 // DEMO ONLY: the user is sent as the X-User-Id header; the gateway has no real login.
 // A gateway that is down only affects the AI screens: nothing else in the app calls this file.
-import type { Draft, DraftEdit, DraftStatus, DraftSummary, ReviewAccepted, Run } from '../types/gateway'
+import type {
+  AssistantRequest,
+  AssistantResponse,
+  Draft,
+  DraftEdit,
+  DraftStatus,
+  DraftSummary,
+  ReviewAccepted,
+  Run,
+} from '../types/gateway'
 import { ApiError, errorMessage } from './client'
 
 export const GATEWAY_URL = (import.meta.env.VITE_GATEWAY_URL || 'http://localhost:8100').replace(/\/+$/, '')
@@ -55,3 +64,22 @@ export async function approveDraft(userId: string, draftId: number, comment: str
 export async function rejectDraft(userId: string, draftId: number, comment: string): Promise<void> {
   await post<unknown>(userId, `${draftPath(draftId)}/reject`, { comment })
 }
+
+// ---------------------------------------------------------------- version approvals and the assistant
+
+const projectPath = (id: string) => `/api/projects/${encodeURIComponent(id)}`
+
+/** Raw response; read with lib/approvals.ts. */
+export const getProjectApprovals = (userId: string, projectId: string, signal?: AbortSignal) =>
+  request<unknown>(userId, `${projectPath(projectId)}/approvals`, { signal })
+
+export async function approveVersion(userId: string, projectId: string, version: number, comment: string | null) {
+  await post<unknown>(userId, `${projectPath(projectId)}/versions/${version}/approve`, comment ? { comment } : {})
+}
+
+export async function rejectVersion(userId: string, projectId: string, version: number, reason: string) {
+  await post<unknown>(userId, `${projectPath(projectId)}/versions/${version}/reject`, { reason })
+}
+
+export const assistantChat = (userId: string, body: AssistantRequest, signal?: AbortSignal) =>
+  request<AssistantResponse>(userId, '/api/assistant/chat', { method: 'POST', body: JSON.stringify(body), signal })

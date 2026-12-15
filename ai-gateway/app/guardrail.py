@@ -33,6 +33,8 @@ MONTHS = {m: i for i, names in enumerate(
     [("january", "jan"), ("february", "feb"), ("march", "mar"), ("april", "apr"), ("may",), ("june", "jun"),
      ("july", "jul"), ("august", "aug"), ("september", "sep", "sept"), ("october", "oct"),
      ("november", "nov"), ("december", "dec")], start=1) for m in names}
+MONTHS.update({"januari": 1, "februari": 2, "mac": 3, "mei": 5, "julai": 7, "ogos": 8, "oktober": 10,
+               "disember": 12})  # Bahasa Malaysia (april, jun, september, november are already there)
 NUMBER_WORDS = {w: i for i, w in enumerate(
     ["two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen",
      "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty"], start=2)}
@@ -58,6 +60,7 @@ RE_MINUS = re.compile(rf"(?:(?<![\w.])[-−]|\bminus\s+)(?P<num>{_NUM})(?![\w.])
 RE_NUMBER = re.compile(rf"(?<![\w.]){_NUM}(?![\w])")
 RE_NUMBER_WORD = re.compile(rf"\b(?:{_NUMW})\b", re.I)
 RE_ID_SHAPE = re.compile(r"^([A-Za-z]+)[-_]?(\d+)$")
+RE_ANY_ID = re.compile(r"(?<![\w-])[A-Za-z]{1,6}[-_]?\d{3,}(?![\w-])")  # e.g. A1050, CB-0120
 NEGATIVE = {"earlier", "shorter", "ahead", "reduced", "shortened", "cut", "decreased", "lowered", "brought forward"}
 
 
@@ -69,6 +72,27 @@ class Allowed:
         self.differences: set[float] = set()  # values of *difference* fields: what "N days later" may match
         self.dates: set[date] = set()
         self.times: set[str] = set()
+
+    def add_typed(self, text: str) -> None:
+        """Numbers and dates a person typed (e.g. the officer's own words): allowed as they are, and as
+        changes of either sign ("14 days late" may become "14 days later")."""
+        for regex, order in ((RE_ISO, "ymd"), (RE_DMY, "dmy"), (RE_MDY, "mdy"), (RE_SLASH, "dmy_num")):
+            for m in regex.finditer(text):
+                if order == "ymd":
+                    d = _date_or_none(int(m[1]), int(m[2]), int(m[3]))
+                elif order == "dmy":
+                    d = _date_or_none(int(m[3]), MONTHS[m[2].lower()], int(m[1]))
+                elif order == "mdy":
+                    d = _date_or_none(int(m[3]), MONTHS[m[1].lower()], int(m[2]))
+                else:
+                    d = _date_or_none(int(m[3]), int(m[2]), int(m[1]))
+                if d is not None:
+                    self.dates.add(d)
+        values = [_to_float(m.group()) for m in RE_NUMBER.finditer(text)]
+        values += [float(NUMBER_WORDS[m.group().lower()]) for m in RE_NUMBER_WORD.finditer(text)]
+        for v in values:
+            self.numbers.update((v, -v))
+            self.differences.update((v, -v))
 
     def copy(self) -> "Allowed":
         a = Allowed()
@@ -85,8 +109,9 @@ class Allowed:
         return {(d.year, d.month) for d in self.dates}
 
     def add(self, value, key: str | None = None) -> None:
-        """Add every number and date found in value (dicts and lists are walked). Numbers under a key
-        containing 'difference' also count as differences."""
+        """Add every number and date found in value (dicts and lists are walked). Numbers under a
+        change key (containing 'difference' or 'slip', or ending in 'change_days') also count as
+        differences."""
         if value is None or isinstance(value, bool):
             return
         if isinstance(value, dict):
@@ -97,7 +122,7 @@ class Allowed:
                 self.add(v, key)
         elif isinstance(value, (int, float)):
             self.numbers.add(float(value))
-            if key is not None and "difference" in key:
+            if key is not None and _is_change_key(key):
                 self.differences.add(float(value))
         elif isinstance(value, datetime):
             self.dates.add(value.date())
@@ -113,6 +138,11 @@ class Allowed:
                     self.numbers.add(_to_float(m.group()))
             else:
                 self.add(dt)
+
+
+def _is_change_key(key: str) -> bool:
+    """difference_hours, lag_difference_hours, slip_days, finish_slip_days, finish_change_days, ..."""
+    return "difference" in key or "slip" in key or key.endswith("change_days")
 
 
 def _to_float(text: str) -> float:
@@ -202,7 +232,8 @@ def _scan_dates(s: _Scan, allowed: Allowed) -> None:
             s.record(m.group(), "time", ok, None if ok else "time not in the cited data", t)
 
 
-def _scan_ids(s: _Scan, known_ids: set[str], cited_ids: set[str]) -> None:
+def _scan_ids(s: _Scan, known_ids: set[str], cited_ids: set[str],
+              unknown_reason: str = "unknown activity ID (in neither version)") -> None:
     prefixes = {m[1] for i in known_ids if (m := RE_ID_SHAPE.match(i))}
     if known_ids:
         pattern = "|".join(re.escape(i) for i in sorted(known_ids, key=len, reverse=True))
@@ -214,7 +245,7 @@ def _scan_ids(s: _Scan, known_ids: set[str], cited_ids: set[str]) -> None:
         pattern = "|".join(re.escape(p) for p in sorted(prefixes, key=len, reverse=True))
         for m in re.finditer(rf"(?<![\w-])(?:{pattern})[-_]?\d+(?![\w-])", s.rest):
             if s.take(m):
-                s.record(m.group(), "activity_id", False, "unknown activity ID (in neither version)")
+                s.record(m.group(), "activity_id", False, unknown_reason)
 
 
 def _scan_numbers(s: _Scan, allowed: Allowed) -> None:
@@ -245,6 +276,63 @@ def _scan_numbers(s: _Scan, allowed: Allowed) -> None:
 
 
 # ---------------------------------------------------------------- public
+
+def scan_text(text: str, allowed: Allowed, known_ids: set[str], cited_ids: set[str],
+              unknown_id_reason: str = "unknown activity ID (in neither version)",
+              any_id_ok: set[str] | None = None) -> _Scan:
+    """Every date, time, activity ID and number in text, each marked ok or not. With any_id_ok, every
+    ID-shaped token (e.g. XY-0123) that isn't in it fails too, even with a prefix no data has."""
+    scan = _Scan(text)
+    _scan_dates(scan, allowed)
+    _scan_ids(scan, known_ids, cited_ids, unknown_id_reason)
+    if any_id_ok is not None:
+        for m in RE_ANY_ID.finditer(scan.rest):
+            if m.group() not in any_id_ok and scan.take(m):
+                scan.record(m.group(), "activity_id", False, unknown_id_reason)
+    _scan_numbers(scan, allowed)
+    return scan
+
+
+def activity_ids_in(value) -> set[str]:
+    """Activity IDs in tool data: the values of keys named activity_id or *_activity_id, and the strings
+    in lists under keys ending in activity_ids."""
+    found: set[str] = set()
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if isinstance(v, str) and (k == "activity_id" or k.endswith("_activity_id")):
+                found.add(v)
+            elif isinstance(v, list) and k.endswith("activity_ids"):
+                found |= {x for x in v if isinstance(x, str)}
+            else:
+                found |= activity_ids_in(v)
+    elif isinstance(value, list):
+        for v in value:
+            found |= activity_ids_in(v)
+    return found
+
+
+def check_answer(text: str, data: list, *, typed: str | None = None, sources: list[dict] | None = None,
+                 versions: set[int] | None = None) -> dict:
+    """The assistant's answer against all the data its tools returned in this turn (plus, if given, the
+    numbers and dates the officer typed). Every activity ID in the text, and every cited source, must be
+    in that data; every cited version must be one of the project's versions."""
+    allowed = Allowed()
+    allowed.add(data)
+    if typed:
+        allowed.add_typed(typed)
+    ids = activity_ids_in(data)
+    known = {i for i in ids if re.search(r"[A-Za-z]", i)}
+    scan = scan_text(text, allowed, known, known, "activity ID not in the tool results", any_id_ok=ids)
+    failures = [{"text": v["text"], "kind": v["kind"], "reason": v["reason"]} for v in scan.values if not v["ok"]]
+    for src in sources or []:
+        if versions is not None and src.get("version") not in versions:
+            failures.append({"text": str(src.get("version")), "kind": "source",
+                             "reason": "cited version is not a version of this project"})
+        aid = src.get("activity_id")
+        if aid is not None and aid not in ids:
+            failures.append({"text": aid, "kind": "source", "reason": "cited activity is not in the tool results"})
+    return {"passed": not failures, "failures": failures, "values": scan.values}
+
 
 def _items_about(checks: list[dict], activity_id: str) -> list[dict]:
     return [item for c in checks for item in c.get("items", [])
@@ -291,10 +379,7 @@ def check_letter(statements: list[dict], summary: dict, checks: list[dict],
             cited.add(aid)
             allowed.add(record)
             allowed.add(_items_about(checks, aid))
-        scan = _Scan(st.get("text", ""))
-        _scan_dates(scan, allowed)
-        _scan_ids(scan, known_ids, cited)
-        _scan_numbers(scan, allowed)
+        scan = scan_text(st.get("text", ""), allowed, known_ids, cited)
         failures.extend({"text": v["text"], "kind": v["kind"], "reason": v["reason"]}
                         for v in scan.values if not v["ok"])
         results.append({"index": index, "section": st.get("section"), "result": "fail" if failures else "pass",

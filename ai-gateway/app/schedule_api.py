@@ -60,6 +60,16 @@ class ScheduleApi:
             raise ScheduleApiError(f"p6-extract returned an unexpected shape for GET {path}.")
         return data
 
+    def dashboard(self, project_id: str, version: int) -> dict:
+        """GET /api/projects/{id}/dashboard?version=n: p6-extract's plain summary of one version."""
+        path = f"/api/projects/{project_id}/dashboard"
+        try:
+            response = self._client.get(path, params={"version": version})
+        except httpx.HTTPError as exc:
+            raise ScheduleApiError(f"p6-extract is not reachable at {self.base_url} "
+                                   f"({type(exc).__name__}).") from exc
+        return self._json(response, f"{path}?version={version}")
+
     def project(self, project_id: str) -> dict | None:
         """One project, or None if p6-extract doesn't know it (404)."""
         path = f"/api/projects/{project_id}"

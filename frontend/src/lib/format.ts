@@ -3,6 +3,35 @@
 
 export const DASH = '–'
 
+// Moments in time (upload, approval and chat times) are shown in Malaysia time. Schedule dates are
+// not moments: they have no timezone and are never converted (see formatDateTime).
+const KL_TIME = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Kuala_Lumpur',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+})
+const INSTANT_RE = /^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?)(\.\d+)?(Z|[+-]\d{2}:?\d{2})$/
+
+/**
+ * A timestamp with a UTC offset ("2026-12-14T08:01:02.123456Z") in Asia/Kuala_Lumpur:
+ * "2026-12-14 16:01 MYT". A value without an offset can't be placed in time and is shown as given.
+ */
+export function formatInstant(value: string | null | undefined): string {
+  if (value == null) return DASH
+  const m = INSTANT_RE.exec(value)
+  if (!m) return formatDateTime(value)
+  // At most milliseconds, which every browser parses.
+  const d = new Date(`${m[1].replace(' ', 'T')}${(m[2] ?? '').slice(0, 4)}${m[3]}`)
+  if (Number.isNaN(d.getTime())) return value
+  const p: Record<string, string> = {}
+  for (const part of KL_TIME.formatToParts(d)) p[part.type] = part.value
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute} MYT`
+}
+
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?/
 
 interface DateParts {
