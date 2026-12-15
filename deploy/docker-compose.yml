@@ -1,0 +1,96 @@
+# The whole app on one server. Run from this folder: docker compose up -d --build
+# Settings and secrets come from deploy/.env (git-ignored; template: .env.example). See ../DEPLOY.md.
+name: sarawak-water
+
+services:
+  db:
+    # PostgreSQL for the AI gateway. No published port: only the gateway reaches it.
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: gateway
+      POSTGRES_DB: gateway
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in deploy/.env}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gateway -d gateway"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  p6-extract:
+    # Schedule import service (Python 3.11 + Java 21). Uploads and projects live in a named volume.
+    build: ../p6-extract
+    restart: unless-stopped
+    volumes:
+      - schedule-storage:/data/storage
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5)"]
+      interval: 10s
+      timeout: 8s
+      retries: 12
+      start_period: 30s
+
+  ai-gateway:
+    # Runs init-db on every start (safe to repeat), then serves.
+    build: ../ai-gateway
+    restart: unless-stopped
+    environment:
+      GATEWAY_DATABASE_URL: postgresql://gateway:${DB_PASSWORD}@db:5432/gateway
+      SCHEDULE_API_URL: http://p6-extract:8000
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GATEWAY_MODEL: ${GATEWAY_MODEL:-}
+    depends_on:
+      db:
+        condition: service_healthy
+      p6-extract:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/api/health', timeout=5)"]
+      interval: 10s
+      timeout: 8s
+      retries: 12
+      start_period: 20s
+
+  web:
+    # Caddy: HTTPS, the password, the built frontend, and the two API prefixes. The only open ports.
+    build: ../frontend
+    restart: unless-stopped
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN in deploy/.env}
+      BASIC_AUTH_USER: ${BASIC_AUTH_USER:?Set BASIC_AUTH_USER in deploy/.env}
+      BASIC_AUTH_HASH: ${BASIC_AUTH_HASH:?Set BASIC_AUTH_HASH in deploy/.env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data        # certificates: keep them, or Let's Encrypt limits may be hit
+      - caddy-config:/config
+    depends_on:
+      - p6-extract
+      - ai-gateway
+
+  seed:
+    # Demo data for an empty server; started only by: docker compose --profile seed run --rm seed
+    build: ../ai-gateway
+    profiles: ["seed"]
+    command: ["python", "/seed/seed.py"]
+    environment:
+      PYTHONPATH: /app
+      GATEWAY_DATABASE_URL: postgresql://gateway:${DB_PASSWORD}@db:5432/gateway
+      SCHEDULE_API_URL: http://p6-extract:8000
+    volumes:
+      - ./seed.py:/seed/seed.py:ro
+      - ../p6-extract/sample-files:/seed/sample-files:ro
+      - ../ai-gateway/demo-files:/seed/demo-files:ro
+    depends_on:
+      ai-gateway:
+        condition: service_healthy
+
+volumes:
+  db-data:
+  schedule-storage:
+  caddy-data:
+  caddy-config:

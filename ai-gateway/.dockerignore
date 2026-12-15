@@ -1,0 +1,12 @@
+# Only requirements.txt, app/ and db/ go into the image. Never secrets or the venv.
+**/.env
+**/.env.*
+.venv
+tests
+scripts
+demo-files
+docker-compose.yml
+**/__pycache__
+.pytest_cache
+*.md
+.git

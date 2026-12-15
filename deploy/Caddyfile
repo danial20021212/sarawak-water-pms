@@ -1,0 +1,25 @@
+# Caddy: the only service with open ports (80 and 443). Values in {$...} come from deploy/.env.
+# Caddy gets and renews the HTTPS certificate for DOMAIN itself, and sends http:// to https://.
+{$DOMAIN} {
+	# One password for the whole site, the two APIs included.
+	basic_auth {
+		{$BASIC_AUTH_USER} {$BASIC_AUTH_HASH}
+	}
+
+	encode zstd gzip
+
+	# handle_path removes the prefix: /schedule-api/api/projects reaches p6-extract as /api/projects.
+	handle_path /schedule-api/* {
+		reverse_proxy p6-extract:8000
+	}
+	handle_path /ai-api/* {
+		reverse_proxy ai-gateway:8100
+	}
+
+	# Everything else: the built React app. Unknown paths get index.html.
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}

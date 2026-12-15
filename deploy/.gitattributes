@@ -1,0 +1,3 @@
+# Files used on the Linux server keep LF line endings, even when checked out on Windows.
+*.sh text eol=lf
+Caddyfile text eol=lf

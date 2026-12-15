@@ -1,0 +1,8 @@
+# Never secrets or local builds. .env files are left out on purpose: the image's API addresses
+# are set in the Dockerfile, not taken from a developer's .env.
+**/.env
+**/.env.*
+*.local
+node_modules
+dist
+.git

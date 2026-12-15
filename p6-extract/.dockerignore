@@ -1,0 +1,12 @@
+# Only requirements.txt and app/ go into the image. Never secrets, the venv or the real storage.
+**/.env
+**/.env.*
+.venv
+storage
+sample-files
+tests
+scripts
+**/__pycache__
+.pytest_cache
+*.md
+.git
